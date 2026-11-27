@@ -17,7 +17,7 @@ use clap_sys::{
     audio_buffer::clap_audio_buffer,
     entry::clap_plugin_entry,
     events::*,
-    ext::{params::*, state::*, thread_check::*},
+    ext::{audio_ports::*, params::*, state::*, thread_check::*},
     factory::plugin_factory::*,
     host::clap_host,
     plugin::clap_plugin,
@@ -248,6 +248,14 @@ impl Instance {
         let p = self.h.ext::<clap_plugin_params>(CLAP_EXT_PARAMS)?;
         let mut buf = [0 as c_char; 64];
         unsafe { p.value_to_text?(self.h.plugin, id, value, buf.as_mut_ptr(), buf.len() as u32) }.then(|| cstr(buf.as_ptr()))
+    }
+
+    /// How many audio input ports the plugin has (0 if it doesn't say).
+    /// A host must hand a plugin exactly this many inputs: some plugins
+    /// (nih-plug's, for one) read their aux ports without checking the count.
+    pub fn input_ports(&self) -> usize {
+        let Some(a) = self.h.ext::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else { return 0 };
+        unsafe { a.count.map_or(0, |c| c(self.h.plugin, true)) as usize }
     }
 
     pub fn save_state(&self) -> Result<Vec<u8>> {

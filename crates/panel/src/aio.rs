@@ -5,6 +5,8 @@
 //!   deck is playing right now (the host meters each deck's output; history
 //!   only, so it runs up to a playhead with nothing after it), and a card
 //!   per deck: title, pitch, time, CUE and PLAY that drive the real deck.
+//! - MIXER: the mixer's channel strips, one per deck (Trim, High / Mid /
+//!   Low, Filter, the crossfader assign, a fader), the crossfader and Master.
 //! - BROWSE: the tracks beside the decks' (until the host runs a library),
 //!   LOAD onto any deck.
 
@@ -33,7 +35,7 @@ const DECK: [Color32; 4] = [
 const LETTER: [&str; 4] = ["A", "B", "C", "D"];
 
 #[derive(PartialEq, Clone, Copy)]
-enum Tab { Decks, Perform, Browse }
+enum Tab { Decks, Perform, Mixer, Browse }
 
 pub struct Screen {
     state: Arc<Mutex<State>>,
@@ -43,14 +45,22 @@ pub struct Screen {
     sel: usize,
     /// The decks' own screens, when they draw into this one.
     decks: Option<crate::decks::Decks>,
+    ctl: crate::controls::Controls,
 }
 
 impl Screen {
     pub fn new(state: Arc<Mutex<State>>, out: UnixStream, n: usize, screens: Option<String>) -> Screen {
         let n = n.clamp(1, 4);
         let decks = screens.map(|t| crate::decks::Decks::new(&t, n));
-        let tab = if decks.is_some() { Tab::Decks } else { Tab::Perform };
-        Screen { state, out, n, tab, sel: 0, decks }
+        // OVERDECK_TAB=mixer|perform|browse|decks picks the first tab (demos, screenshots).
+        let tab = match std::env::var("OVERDECK_TAB").as_deref() {
+            Ok("mixer") => Tab::Mixer,
+            Ok("perform") => Tab::Perform,
+            Ok("browse") => Tab::Browse,
+            _ if decks.is_some() => Tab::Decks,
+            _ => Tab::Perform,
+        };
+        Screen { state, out, n, tab, sel: 0, decks, ctl: Default::default() }
     }
 
     fn send(&mut self, v: serde_json::Value) { let _ = writeln!(self.out, "{v}"); }
@@ -62,8 +72,9 @@ impl Screen {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new("OVERDECK").size(20.0).strong().color(Color32::WHITE));
                     ui.add_space(12.0);
-                    let tabs: &[(Tab, &str)] = if self.decks.is_some() { &[(Tab::Decks, "DECKS"), (Tab::Perform, "PERFORM"), (Tab::Browse, "BROWSE")] } else { &[(Tab::Perform, "PERFORM"), (Tab::Browse, "BROWSE")] };
-                    for &(t, name) in tabs {
+                    let mixer = !self.state.lock().unwrap().params.is_empty();
+                    let tabs = [(Tab::Decks, "DECKS"), (Tab::Perform, "PERFORM"), (Tab::Mixer, "MIXER"), (Tab::Browse, "BROWSE")];
+                    for (t, name) in tabs.into_iter().filter(|(t, _)| match t { Tab::Decks => self.decks.is_some(), Tab::Mixer => mixer, _ => true }) {
                         let on = self.tab == t;
                         let b = egui::Button::new(RichText::new(name).size(14.0).strong().color(if on { BG } else { DIM }))
                             .fill(if on { Color32::from_gray(232) } else { BAR })
@@ -142,6 +153,27 @@ impl Screen {
             ui.spacing_mut().item_spacing.x = gap;
             for i in 0..n { self.card(ui, i, Vec2::new(w, h)); }
         });
+    }
+
+    fn mixer(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        let xf_h = 56.0;
+        let chans: Vec<usize> = (0..self.n).filter(|&i| crate::controls::has_channel(&self.state, LETTER[i])).collect();
+        if chans.is_empty() {
+            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, "no mixer", FontId::proportional(14.0), DIM);
+            return;
+        }
+        let gap = 8.0;
+        let w = ((area.width() - gap * (chans.len() as f32 - 1.0)) / chans.len() as f32).min(200.0);
+        let x0 = area.center().x - (w * chans.len() as f32 + gap * (chans.len() as f32 - 1.0)) / 2.0;
+        for (k, &i) in chans.iter().enumerate() {
+            let col = Rect::from_min_size(Pos2::new(x0 + k as f32 * (w + gap), area.top()), Vec2::new(w, area.height() - xf_h - gap));
+            crate::controls::column_strip(ui, &mut self.ctl, &self.state, &mut self.out, LETTER[i], DECK[i], col);
+        }
+        let row = Rect::from_min_max(Pos2::new(x0, area.bottom() - xf_h), Pos2::new(x0 + w * chans.len() as f32 + gap * (chans.len() as f32 - 1.0), area.bottom()));
+        ui.painter().rect_filled(row, 8.0, CARD);
+        crate::controls::master_row(ui, &mut self.ctl, &self.state, &mut self.out, row);
+        ui.allocate_rect(area, Sense::hover());
     }
 
     fn card(&mut self, ui: &mut egui::Ui, i: usize, size: Vec2) {
@@ -256,6 +288,10 @@ impl eframe::App for Screen {
                     });
             }
             Tab::Browse => self.browse(ctx),
+            Tab::Mixer => {
+                egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }))
+                    .show(ctx, |ui| self.mixer(ui));
+            }
             Tab::Decks => {
                 egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }))
                     .show(ctx, |ui| {

@@ -17,9 +17,9 @@ mod engine;
 mod panel;
 
 use anyhow::{bail, Context, Result};
-use config::Config;
+use config::{Config, Target};
 use deck::{Bundles, Deck};
-use engine::{Engine, MixerStage, Route, Sender};
+use engine::{Engine, Insert, MixerStage, Route, Sender};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -60,19 +60,32 @@ fn list(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Make every deck (on this thread, the plugins' main thread).
-fn decks(cfg: &Config) -> Result<Vec<Deck>> {
+/// Make every deck and its inserts (on this thread, the plugins' main thread).
+fn decks(cfg: &Config) -> Result<(Vec<Deck>, Vec<Vec<clap_host::Instance>>)> {
     let mut bundles = Bundles::default();
-    cfg.decks.iter().enumerate().map(|(i, d)| {
+    let mut decks = Vec::new();
+    let mut fx = Vec::new();
+    for (i, d) in cfg.decks.iter().enumerate() {
         let deck = Deck::new(&mut bundles, d.clone(), cfg.sample_rate, cfg.block).with_context(|| format!("deck {i}"))?;
         log::info!("overdeck: deck {i} up ({}{})", d.plugin, d.track.as_deref().map(|t| format!(", {t}")).unwrap_or_default());
-        Ok(deck)
-    }).collect()
+        decks.push(deck);
+        let chain = d.fx.iter().enumerate().map(|(k, f)| {
+            let mut inst = bundles.get(f.plugin())?.instantiate(f.id())?;
+            inst.activate(f64::from(cfg.sample_rate), 1, cfg.block.max(4096))?;
+            if inst.input_ports() == 0 { bail!("{} has no audio input: not an effect", f.plugin()); }
+            log::info!("overdeck: deck {i} fx {k} up ({})", f.plugin());
+            Ok(inst)
+        }).collect::<Result<Vec<_>>>().with_context(|| format!("deck {i}'s fx"))?;
+        fx.push(chain);
+    }
+    Ok((decks, fx))
 }
 
 /// The decks and the mixer: every plugin instance, on the main thread.
 struct Host {
     decks: Vec<Deck>,
+    /// Each deck's inserts, in order.
+    fx: Vec<Vec<clap_host::Instance>>,
     mixer: Option<clap_host::Instance>,
     panel: bool,
     screen: Option<String>,
@@ -134,7 +147,7 @@ fn host(cfg: &Config) -> Result<Host> {
             std::env::remove_var("WAYLAND_DISPLAY");
         }
     }
-    let decks = decks(cfg)?;
+    let (decks, fx) = decks(cfg)?;
     let mixer = match &cfg.mixer {
         Some(m) => {
             let b = Arc::new(clap_host::Bundle::load(&config::expand(&m.plugin))?);
@@ -145,36 +158,57 @@ fn host(cfg: &Config) -> Result<Host> {
         }
         None => None,
     };
-    Ok(Host { decks, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens })
+    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens })
+}
+
+impl Host {
+    /// A plugin by what an `[[automate]]` names, and its event ring.
+    fn target(&self, t: Target) -> Option<(usize, &clap_host::Instance)> {
+        match t {
+            Target::Mixer => Some((self.decks.len(), self.mixer.as_ref()?)),
+            Target::Deck(d) => Some((d, &self.decks.get(d)?.inst)),
+            Target::Fx(d, k) => {
+                let counts: Vec<usize> = self.fx.iter().map(Vec::len).collect();
+                Some((engine::ring_of_insert(&counts, self.mixer.is_some(), d, k), self.fx.get(d)?.get(k)?))
+            }
+        }
+    }
 }
 
 fn engine(cfg: &Config, h: &Host) -> (Engine, Sender, Vec<rtrb::Consumer<engine::Bands>>) {
     let procs = h.decks.iter().map(|d| d.inst.processor()).collect();
+    let inserts = h.fx.iter().map(|c| c.iter().map(|i| Insert { proc: i.processor(), ports: i.input_ports() }).collect()).collect();
     let routes = h.decks.iter().map(|d| cfg.deck_out(&d.cfg).map(|out| Route { out, gain: d.cfg.gain })).collect();
     let mixer = h.mixer.as_ref().zip(cfg.mixer.as_ref()).map(|(inst, m)| MixerStage {
-        proc: inst.processor(), inputs: m.inputs.clone(), route: Route { out: m.out, gain: 1.0 },
+        proc: inst.processor(), inputs: m.inputs.clone(), ports: inst.input_ports(), route: Route { out: m.out, gain: 1.0 },
     });
-    Engine::new(procs, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate)
+    Engine::new(procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate)
 }
 
 /// One `[[automate]]`, resolved to a plugin and a parameter.
 struct Auto {
     cfg: config::Automate,
-    /// The plugin: decks by index, the mixer after them.
-    target: usize,
+    /// The plugin's event ring (decks, the mixer, then the inserts).
+    ring: usize,
+    who: Target,
     id: u32,
     done: bool,
 }
 
+/// The effects' starting values (`set = { … }`), as `[[automate]]`s at 0 s.
+fn fx_settings(cfg: &Config) -> Vec<config::Automate> {
+    cfg.decks.iter().enumerate().flat_map(|(d, deck)| deck.fx.iter().enumerate().flat_map(move |(k, f)| {
+        f.set().into_iter().map(move |(param, value)| config::Automate { at: 0.0, to: None, target: format!("{d}.fx{k}"), param, from: None, value })
+    })).collect()
+}
+
 fn automation(cfg: &Config, h: &Host) -> Result<Vec<Auto>> {
-    cfg.automation.iter().map(|a| {
-        let (target, inst) = match a.target.as_str() {
-            "mixer" => (h.decks.len(), h.mixer.as_ref().context("no mixer")?),
-            t => { let d: usize = t.parse()?; (d, &h.decks[d].inst) }
-        };
+    fx_settings(cfg).iter().chain(&cfg.automation).map(|a| {
+        let who = Target::parse(&a.target).with_context(|| format!("[[automate]] target {:?}", a.target))?;
+        let (ring, inst) = h.target(who).with_context(|| format!("nothing at {:?}", a.target))?;
         let p = inst.param(&a.param).with_context(|| format!("{} has no parameter {:?} (it has {:?})", a.target, a.param,
             inst.params().iter().map(|p| &p.name).collect::<Vec<_>>()))?;
-        Ok(Auto { cfg: a.clone(), target, id: p.id, done: false })
+        Ok(Auto { cfg: a.clone(), ring, who, id: p.id, done: false })
     }).collect()
 }
 
@@ -216,16 +250,25 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
             let c = &a.cfg;
             let plain = match c.to {
                 Some(end) if end > c.at && t < end => {
-                    let from = c.from.or_else(|| last.get(&(a.target, a.id)).copied()).unwrap_or(c.value);
+                    let from = c.from.or_else(|| last.get(&(a.ring, a.id)).copied()).unwrap_or(c.value);
                     from + (c.value - from) * (t - c.at) / (end - c.at)
                 }
                 _ => { a.done = true; c.value }
             };
             if a.done { log::info!("overdeck: {t:6.2} s {} {} = {}", c.target, c.param, c.value); }
-            last.insert((a.target, a.id), plain);
-            let inst = if a.target < decks.len() { &decks[a.target].inst } else { h.mixer.as_ref().unwrap() };
-            match inst.text_to_value(a.id, &format!("{plain}")) {
-                Some(v) => tx.send(a.target, clap_host::ParamEvent { frame: 0, id: a.id, value: v }),
+            last.insert((a.ring, a.id), plain);
+            let inst = match a.who {
+                Target::Deck(d) => &decks[d].inst,
+                Target::Mixer => h.mixer.as_ref().unwrap(),
+                Target::Fx(d, k) => &h.fx[d][k],
+            };
+            // In the parameter's units; a choice (an enum) by its index if it won't parse a number.
+            let v = inst.text_to_value(a.id, &format!("{plain}")).or_else(|| {
+                let p = inst.params().iter().find(|p| p.id == a.id)?;
+                (plain >= p.min && plain <= p.max).then_some(plain.round())
+            });
+            match v {
+                Some(v) => tx.send(a.ring, clap_host::ParamEvent { frame: 0, id: a.id, value: v }),
                 None => { log::warn!("overdeck: {} won't take {plain} for {}", c.target, c.param); a.done = true; }
             }
         }
@@ -273,8 +316,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         } else {
             for v in views.iter_mut() { v.cols.clear(); }
         }
-        for d in decks.iter() { d.inst.idle(); }
-        if let Some(m) = &h.mixer { m.idle(); }
+        for p in decks.iter().map(|d| &d.inst).chain(h.mixer.iter()).chain(h.fx.iter().flatten()) { p.idle(); }
         std::thread::sleep(Duration::from_millis(2));
     }
 }

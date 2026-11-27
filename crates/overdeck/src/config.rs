@@ -83,7 +83,7 @@ fn first_two() -> Vec<usize> { vec![0, 1] }
 pub struct Automate {
     pub at: f64,
     pub to: Option<f64>,
-    /// "mixer", or a deck's index ("0", "1", …).
+    /// "mixer", a deck's index ("0", "1", …), or a deck's effect ("0.fx0").
     pub target: String,
     pub param: String,
     pub from: Option<f64>,
@@ -109,6 +109,47 @@ pub struct DeckCfg {
     pub out: Option<[usize; 2]>,
     #[serde(default = "one")]
     pub gain: f32,
+    /// Effect plugins after the deck, in order, before it reaches the
+    /// mixer (its channel's inserts): `fx = ["~/.clap/Delay.clap"]`, or
+    /// `fx = [{ plugin = "…", id = "…", set = { Mix = 30 } }]` to pick a
+    /// plugin in a bundle and start some parameters (in their own units).
+    #[serde(default)]
+    pub fx: Vec<FxCfg>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+pub enum FxCfg {
+    Path(String),
+    Full {
+        plugin: String,
+        id: Option<String>,
+        #[serde(default)]
+        set: std::collections::BTreeMap<String, f64>,
+    },
+}
+
+impl FxCfg {
+    pub fn plugin(&self) -> &str { match self { FxCfg::Path(p) | FxCfg::Full { plugin: p, .. } => p } }
+    pub fn id(&self) -> Option<&str> { match self { FxCfg::Path(_) => None, FxCfg::Full { id, .. } => id.as_deref() } }
+    pub fn set(&self) -> Vec<(String, f64)> {
+        match self { FxCfg::Path(_) => Vec::new(), FxCfg::Full { set, .. } => set.iter().map(|(k, v)| (k.clone(), *v)).collect() }
+    }
+}
+
+/// What an `[[automate]]` moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target { Mixer, Deck(usize), Fx(usize, usize) }
+
+impl Target {
+    /// "mixer", a deck's index ("0"), or one of its effects ("0.fx1").
+    pub fn parse(t: &str) -> Option<Target> {
+        if t == "mixer" { return Some(Target::Mixer); }
+        match t.split_once(".fx") {
+            Some((d, k)) => Some(Target::Fx(d.parse().ok()?, k.parse().ok()?)),
+            None => Some(Target::Deck(t.parse().ok()?)),
+        }
+    }
 }
 
 fn default_out() -> [usize; 2] { [0, 1] }
@@ -157,13 +198,12 @@ impl Config {
             if m.inputs.len() > clap_host::MAX_INPUTS { bail!("[mixer] takes at most {} inputs", clap_host::MAX_INPUTS); }
         }
         for a in &c.automation {
-            match a.target.as_str() {
-                "mixer" if c.mixer.is_none() => bail!("an [[automate]] targets the mixer, but there's no [mixer]"),
-                "mixer" => {}
-                t => match t.parse::<usize>() {
-                    Ok(d) if d < c.decks.len() => {}
-                    _ => bail!("[[automate]] target {t:?}: \"mixer\" or a deck's index"),
-                },
+            match Target::parse(&a.target) {
+                Some(Target::Mixer) if c.mixer.is_none() => bail!("an [[automate]] targets the mixer, but there's no [mixer]"),
+                Some(Target::Mixer) => {}
+                Some(Target::Deck(d)) if d < c.decks.len() => {}
+                Some(Target::Fx(d, k)) if d < c.decks.len() && k < c.decks[d].fx.len() => {}
+                _ => bail!("[[automate]] target {:?}: \"mixer\", a deck's index (\"0\"), or one of its fx (\"0.fx0\")", a.target),
             }
         }
         for s in &c.steps {

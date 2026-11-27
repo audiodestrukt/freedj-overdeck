@@ -3,6 +3,27 @@
 ## [Unreleased]
 
 ### Added
+- The mixer has four channels (decks A–D on a main and three aux
+  inputs). Each channel has a one-knob Filter (a state-variable low-pass
+  to the left, high-pass to the right, dry at the centre) and a crossfader
+  assign (A / THRU / B). The EQ knobs put 0 dB at 12 o'clock. The A and B
+  parameters keep their names and ids, so two-deck configs still work.
+- Inserts: `fx = [...]` on a `[[deck]]` runs CLAP effects in order on that
+  deck's signal, before the mixer. `set = { … }` gives them starting
+  values, and `[[automate]]` reaches them as `target = "0.fx1"`.
+- The all-in-one screen has a MIXER tab: a strip per deck, the crossfader
+  and Master. Under two decks, the DECKS view's strips gain Filter and the
+  assign. `OVERDECK_TAB` picks the first tab.
+- `demos/aio-mixer.toml`: four decks through the mixer, with an insert.
+  An end-to-end test (`four_channels_thru_filter_assign_and_an_insert`)
+  checks THRU, the filter, the assign and an insert on real decks.
+- `[[automate]]` can set a choice parameter (an enum) by its index.
+
+### Fixed
+- Overdeck gives a plugin exactly as many audio inputs as it declares,
+  padding the unused ones with silence. nih-plug plugins read their aux
+  ports past the count the host passes, so a mixer fed by fewer decks
+  than it has inputs read out of bounds.
 - Mirror slots: `follow = N` on a `[[deck]]` makes that freedj deck a
   mirror of Link player N (freedj's FOLLOW, written into the deck's saved
   state). It loads what the real player loads and shows its playhead,

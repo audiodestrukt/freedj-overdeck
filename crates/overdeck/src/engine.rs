@@ -1,6 +1,6 @@
-//! The audio side: every deck's processor, run block by block, then the
-//! mixer (if there is one) fed with the decks' outputs, all routed to device
-//! channels.  Runs on the audio thread (a cpal callback, or the render
+//! The audio side: every deck's processor, run block by block, then its
+//! inserts (effect plugins, in order), then the mixer (if there is one) fed
+//! with the decks' outputs, all routed to device channels.  Runs on the audio thread (a cpal callback, or the render
 //! loop); takes parameter events from the main thread through one lock-free
 //! ring per plugin, so it never waits on anything.
 
@@ -16,7 +16,17 @@ pub struct Route {
 pub struct MixerStage {
     pub proc: Processor,
     pub inputs: Vec<usize>,
+    /// The mixer's input ports: it gets exactly this many, the ones no deck
+    /// feeds silent (some plugins read every port they declare).
+    pub ports: usize,
     pub route: Route,
+}
+
+/// An effect after a deck: its processor and how many input ports it has
+/// (the deck's signal on the first, silence on the rest).
+pub struct Insert {
+    pub proc: Processor,
+    pub ports: usize,
 }
 
 /// Each deck's low / mid / high level, a column per ~10 ms: the screen's
@@ -57,11 +67,15 @@ impl BandMeter {
 
 pub struct Engine {
     procs: Vec<Processor>,
+    /// Each deck's inserts, and the event ring of each.
+    inserts: Vec<Vec<(Insert, usize)>>,
+    silence: Vec<f32>,
+    scratch: (Vec<f32>, Vec<f32>),
     meters: Vec<(BandMeter, rtrb::Producer<Bands>)>,
     /// A deck's own route to the device (None: it only feeds the mixer).
     routes: Vec<Option<Route>>,
     mixer: Option<MixerStage>,
-    /// One ring per deck, then the mixer's.
+    /// One ring per deck, then the mixer's, then each insert's (deck by deck).
     rx: Vec<rtrb::Consumer<ParamEvent>>,
     channels: usize,
     ev: Vec<ParamEvent>,
@@ -71,7 +85,8 @@ pub struct Engine {
     pub mix: (Vec<f32>, Vec<f32>),
 }
 
-/// The main thread's end: push events to a plugin (decks 0.., then the mixer).
+/// The main thread's end: push events to a plugin (decks 0.., then the
+/// mixer, then the inserts: see [`ring_of_insert`]).
 pub struct Sender(pub Vec<rtrb::Producer<ParamEvent>>);
 
 impl Sender {
@@ -82,18 +97,30 @@ impl Sender {
     }
 }
 
+/// The event ring of deck `d`'s insert `k`, given how many inserts each deck has.
+pub fn ring_of_insert(counts: &[usize], has_mixer: bool, d: usize, k: usize) -> usize {
+    counts.len() + usize::from(has_mixer) + counts[..d].iter().sum::<usize>() + k
+}
+
 impl Engine {
     /// The engine, the main thread's sender, and each deck's band columns.
-    pub fn new(procs: Vec<Processor>, routes: Vec<Option<Route>>, mixer: Option<MixerStage>, channels: usize, max_block: usize, rate: u32) -> (Engine, Sender, Vec<rtrb::Consumer<Bands>>) {
+    pub fn new(procs: Vec<Processor>, inserts: Vec<Vec<Insert>>, routes: Vec<Option<Route>>, mixer: Option<MixerStage>, channels: usize, max_block: usize, rate: u32) -> (Engine, Sender, Vec<rtrb::Consumer<Bands>>) {
         let n = procs.len();
+        let counts: Vec<usize> = inserts.iter().map(Vec::len).collect();
+        let has_mixer = mixer.is_some();
+        let inserts: Vec<Vec<(Insert, usize)>> = inserts.into_iter().enumerate()
+            .map(|(d, v)| v.into_iter().enumerate().map(|(k, ins)| (ins, ring_of_insert(&counts, has_mixer, d, k))).collect())
+            .collect();
         let (meters, bands): (Vec<_>, Vec<_>) = (0..n).map(|_| {
             let (tx, rx) = rtrb::RingBuffer::new(512);
             ((BandMeter::new(rate as f32), tx), rx)
         }).unzip();
-        let rings = n + usize::from(mixer.is_some());
+        let rings = n + usize::from(has_mixer) + counts.iter().sum::<usize>();
         let (tx, rx): (Vec<_>, Vec<_>) = (0..rings).map(|_| rtrb::RingBuffer::new(1024)).unzip();
         (Engine {
-            procs, meters, routes, mixer, rx, channels,
+            procs, inserts, meters, routes, mixer, rx, channels,
+            silence: vec![0.0; max_block],
+            scratch: (vec![0.0; max_block], vec![0.0; max_block]),
             ev: Vec::with_capacity(256),
             last: (0..n).map(|_| (vec![0.0; max_block], vec![0.0; max_block])).collect(),
             mix: (vec![0.0; max_block], vec![0.0; max_block]),
@@ -111,9 +138,10 @@ impl Engine {
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let frames = out.len() / self.channels;
-        for (l, r) in self.last.iter_mut().chain(std::iter::once(&mut self.mix)) {
+        for (l, r) in self.last.iter_mut().chain([&mut self.mix, &mut self.scratch]) {
             if l.len() < frames { l.resize(frames, 0.0); r.resize(frames, 0.0); }   // a device breaking its block size: once
         }
+        if self.silence.len() < frames { self.silence.resize(frames, 0.0); }
         for i in 0..self.procs.len() {
             self.events(i);
             let (l, r) = &mut self.last[i];
@@ -123,6 +151,25 @@ impl Engine {
                 l.fill(0.0);
                 r.fill(0.0);
             }
+            // The inserts, in order: each takes the signal so far and replaces it.
+            for k in 0..self.inserts[i].len() {
+                let ring = self.inserts[i][k].1;
+                self.ev.clear();
+                while let Ok(e) = self.rx[ring].pop() { self.ev.push(e); }
+                let (sl, sr) = (&mut self.scratch.0[..frames], &mut self.scratch.1[..frames]);
+                sl.copy_from_slice(l);
+                sr.copy_from_slice(r);
+                let z = &self.silence[..frames];
+                let mut ins: [[&[f32]; 2]; clap_host::MAX_INPUTS] = [[z, z]; clap_host::MAX_INPUTS];
+                ins[0] = [sl, sr];
+                let (fx, _) = &mut self.inserts[i][k];
+                let ports = fx.ports.clamp(1, clap_host::MAX_INPUTS);
+                if let Err(e) = fx.proc.process_with_inputs(&ins[..ports], l, r, &self.ev) {
+                    log::error!("engine: deck {i} fx {k}: {e:#}");
+                    l.copy_from_slice(&self.scratch.0[..frames]);   // bypass it
+                    r.copy_from_slice(&self.scratch.1[..frames]);
+                }
+            }
             if let Some(route) = &self.routes[i] { add(out, self.channels, route, l, r); }
             let (m, tx) = &mut self.meters[i];
             m.run(l, r, tx);
@@ -130,8 +177,9 @@ impl Engine {
         if self.mixer.is_some() {
             self.events(self.procs.len());
             let m = self.mixer.as_mut().unwrap();
-            let mut ins: [[&[f32]; 2]; clap_host::MAX_INPUTS] = [[&[], &[]]; clap_host::MAX_INPUTS];
-            let n = m.inputs.len().min(clap_host::MAX_INPUTS);
+            let z = &self.silence[..frames];
+            let mut ins: [[&[f32]; 2]; clap_host::MAX_INPUTS] = [[z, z]; clap_host::MAX_INPUTS];
+            let n = m.ports.max(m.inputs.len()).min(clap_host::MAX_INPUTS);
             for (slot, &d) in ins.iter_mut().zip(&m.inputs) {
                 *slot = [&self.last[d].0[..frames], &self.last[d].1[..frames]];
             }

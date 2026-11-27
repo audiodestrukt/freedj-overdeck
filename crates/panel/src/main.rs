@@ -16,10 +16,19 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 mod aio;
+mod controls;
 mod decks;
 
 #[derive(Deserialize, Clone)]
-pub struct Param { id: u32, name: String, value: f64, text: String, default: f64 }
+pub struct Param {
+    id: u32, name: String, value: f64, text: String, default: f64,
+    #[serde(default)]
+    min: f64,
+    #[serde(default = "one")]
+    max: f64,
+}
+
+fn one() -> f64 { 1.0 }
 
 /// A deck as the host shows it, with the waveform columns so far.
 #[derive(Default)]

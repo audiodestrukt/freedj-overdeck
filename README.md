@@ -32,30 +32,48 @@ controls as ODP) and parameter moves (`[[automate]]`, any plugin's
 parameter, set or ramped). See `crates/overdeck/src/config.rs`,
 `tests/fixtures/` and `demos/`.
 
-## The reference mixer
+## The mixer
 
-`crates/mixer` is a two-channel DJ mixer plugin (CLAP and VST3) for testing
-decks. It is not a product: freedj stays a deck, and mixing is the host's
-job. It has:
-- deck A on the main input and deck B on the aux input;
+`crates/mixer` is Overdeck's DJ mixer: a four-channel plugin (CLAP and
+VST3), so the same mixer runs in Overdeck and in a DAW. freedj stays a
+deck; mixing is the host's job. It has:
+- decks A–D on its four stereo inputs (main, then three aux);
 - per channel: Trim (±12 dB), a three-band isolator EQ (Linkwitz-Riley
-  crossovers at 300 Hz and 3 kHz; −26 dB is a full kill), and a Fader;
+  crossovers at 300 Hz and 3 kHz; 0 dB at 12 o'clock, full left is a
+  kill), a one-knob Filter (low-pass to the left, high-pass to the right,
+  dry at the centre), a Fader, and crossfader assign (A / THRU / B; A and
+  B start on their sides, C and D through);
 - then a constant-power Crossfader and Master.
 
-Its DSP has unit tests (flat to 0.1 dB with the EQ flat, kills over 40 dB).
-`tools/install-mixer.sh` installs it in `~/.clap` and `~/.vst3`, so a DAW
-can use it as well.
+Its DSP has unit tests: flat to 0.1 dB with the EQ flat, kills over 40 dB,
+the filter dry at the centre, stable under hard sweeps.
+`tools/install-mixer.sh` installs it in `~/.clap` and `~/.vst3`.
+
+Any CLAP effect can sit on a deck's channel, before the mixer:
+
+```toml
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+fx     = ["~/.clap/SomeDelay.clap", { plugin = "~/.clap/Reverb.clap", set = { Mix = 25 } }]
+```
+
+Inserts run in order. `set` gives parameters their starting values, in
+the parameters' own units. `[[automate]]` reaches an insert as
+`target = "0.fx1"` (deck 0's second insert).
 
 ```sh
 cargo build --release -p overdeck-mixer
 ./target/release/overdeck run demos/two-deck-mix.toml --seconds 42   # set TRACK_A / TRACK_B in it first
+OVERDECK_TAB=mixer ./target/release/overdeck run demos/aio-mixer.toml --aio   # four decks; set TRACK_A..D
 ```
 
-The demo starts on A, brings B in to the middle, swaps the bass, crosses
-over to B, and pulls A's fader down. With `dock = true` the decks sit side
-by side. With `panel = true` the mixer's panel opens below them
-(`cargo build --release -p overdeck-panel` first). It moves with the
-automation, and you can take any control yourself.
+`two-deck-mix` starts on A, brings B in to the middle, swaps the bass,
+crosses over to B, and pulls A's fader down. `aio-mixer` does the same
+with filter sweeps, brings C in THRU, and brings D in through an insert.
+With `dock = true` the decks sit side by side. With `panel = true` the
+mixer's panel opens below them (`cargo build --release -p overdeck-panel`
+first). It moves with the automation, and you can take any control
+yourself.
 
 ## The all-in-one screen
 
@@ -70,7 +88,10 @@ all-in-one. It is one window: the decks open none of their own.
   buffer Overdeck made for it (the display contract, `crates/display`).
   Touch a deck's screen and the touch goes to that deck. With two decks
   the mixer sits under them: Trim, High, Mid and Low knobs and a fader per
-  channel, the crossfader and Master. With four, the screens fill a grid;
+  channel, the crossfader and Master. With four, the screens fill a grid
+  and the mixer has its own tab;
+- MIXER: a channel strip per deck (Trim, High, Mid, Low, Filter, the
+  A / THRU / B assign, a fader), the crossfader and Master;
 - PERFORM: each deck's live three-band waveform (from its actual output)
   and a card with CUE and PLAY that drive the deck;
 - BROWSE: tracks to LOAD onto any deck.
@@ -108,7 +129,7 @@ mixer, comes next (docs/ARCHITECTURE.md §7).
 | `surface` | the hardware abstraction: the `Driver` trait; `Script` and `Wire` drivers |
 | `clap-host` | a small CLAP host on `clap-sys`: bundles, instances, params, state, processing |
 | `overdeck` | the host binary: config, decks, mixer stage, automation, the audio engine, `run` / `render` / `list` |
-| `mixer` | the reference DJ mixer plugin (test instrument) |
+| `mixer` | the four-channel DJ mixer plugin (CLAP / VST3) |
 | `panel` | `overdeck-panel`: the mixer's knobs and faders, live, over the host's panel socket |
 
 ## Tests

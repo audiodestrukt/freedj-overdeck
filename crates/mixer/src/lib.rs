@@ -1,18 +1,20 @@
-//! Overdeck Mixer: a reference two-channel DJ mixer, as a CLAP / VST3
-//! plugin, for testing decks (in Overdeck, or in any DAW).
+//! Overdeck Mixer: a four-channel DJ mixer, as a CLAP / VST3 plugin (in
+//! Overdeck, or in any DAW).
 //!
-//! Inputs: deck A on the main input, deck B on the aux input (stereo each).
-//! Per channel: Trim (±12 dB), a three-band isolator EQ (Low / Mid / High,
-//! −26 dB = kill .. +6 dB), and a channel Fader.  Then a constant-power
-//! Crossfader and a Master level.  Every gain is smoothed (10 ms), so
-//! automation doesn't zipper.
+//! Inputs: deck A on the main input, decks B, C and D on three aux inputs
+//! (stereo each; an input with nothing on it is silence).  Per channel: Trim
+//! (±12 dB), a three-band isolator EQ (Low / Mid / High, −26 dB = kill ..
+//! +6 dB), a one-knob Filter (low-pass left, high-pass right), a channel
+//! Fader, and which side of the crossfader it's on (A, THRU, B).  Then a
+//! constant-power Crossfader and a Master level.  Every gain is smoothed
+//! (10 ms), so automation doesn't zipper.
 //!
 //! This lives in Overdeck, not in freedj: freedj is a deck, and a mixer is
-//! the host's business.  It's a test instrument, not a product.
+//! the host's business.
 
 pub mod dsp;
 
-use dsp::{crossfader, db_to_gain, fader, Isolator, KILL_DB};
+use dsp::{crossfader, db_to_gain, fader, side_gain, Filter, Isolator, Side, KILL_DB};
 use nih_plug::prelude::*;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -27,28 +29,58 @@ struct Channel {
     mid: FloatParam,
     #[id = "high"]
     high: FloatParam,
+    #[id = "filter"]
+    filter: FloatParam,
     #[id = "fader"]
     fader: FloatParam,
+    #[id = "assign"]
+    assign: EnumParam<Assign>,
+}
+
+/// Which side of the crossfader a channel is on.
+#[derive(Enum, PartialEq, Clone, Copy, Debug)]
+enum Assign {
+    #[name = "A"]
+    A,
+    #[name = "THRU"]
+    Thru,
+    #[name = "B"]
+    B,
+}
+
+impl From<Assign> for Side {
+    fn from(a: Assign) -> Side { match a { Assign::A => Side::A, Assign::Thru => Side::Thru, Assign::B => Side::B } }
 }
 
 fn eq(name: &str) -> FloatParam {
-    FloatParam::new(name, 0.0, FloatRange::Linear { min: KILL_DB, max: 6.0 })
+    // Skewed so 0 dB sits at the knob's centre (12 o'clock), as on a club mixer:
+    // ((0 - KILL_DB) / (6 - KILL_DB))^factor = 0.5.
+    let factor = 0.5f32.ln() / ((0.0 - KILL_DB) / (6.0 - KILL_DB)).ln();
+    FloatParam::new(name, 0.0, FloatRange::Skewed { min: KILL_DB, max: 6.0, factor })
         .with_step_size(0.1)
-        .with_unit(" dB")
         .with_smoother(SmoothingStyle::Linear(10.0))
-        .with_value_to_string(Arc::new(|v| if v <= KILL_DB { "kill".into() } else { format!("{v:+.1}") }))
+        .with_value_to_string(Arc::new(|v| if v <= KILL_DB { "kill".into() } else { format!("{v:+.1} dB") }))
+        .with_string_to_value(Arc::new(|s| { let s = s.trim(); if s.eq_ignore_ascii_case("kill") { Some(KILL_DB) } else { s.trim_end_matches("dB").trim().parse().ok() } }))
 }
 
 impl Channel {
-    fn new(ch: &str) -> Channel {
+    fn new(ch: &str, side: Assign) -> Channel {
         Channel {
             trim: FloatParam::new(format!("{ch} Trim"), 0.0, FloatRange::Linear { min: -12.0, max: 12.0 })
                 .with_step_size(0.1).with_unit(" dB").with_smoother(SmoothingStyle::Linear(10.0)),
             low: eq(&format!("{ch} Low")),
             mid: eq(&format!("{ch} Mid")),
             high: eq(&format!("{ch} High")),
+            filter: FloatParam::new(format!("{ch} Filter"), 0.0, FloatRange::Linear { min: -1.0, max: 1.0 })
+                .with_step_size(0.01).with_smoother(SmoothingStyle::Linear(10.0))
+                .with_value_to_string(Arc::new(|v| match dsp::filter_cutoff(v) {
+                    None => "off".into(),
+                    Some((high, hz)) => format!("{} {}", if high { "HP" } else { "LP" }, if hz >= 1000.0 { format!("{:.1}k", hz / 1000.0) } else { format!("{hz:.0}") }),
+                }))
+                .with_string_to_value(Arc::new(|s| s.trim().parse().ok())),
             fader: FloatParam::new(format!("{ch} Fader"), 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),
+            assign: EnumParam::new(format!("{ch} Assign"), side),
         }
     }
 }
@@ -59,6 +91,10 @@ struct MixerParams {
     a: Channel,
     #[nested(id_prefix = "b", group = "B")]
     b: Channel,
+    #[nested(id_prefix = "c", group = "C")]
+    c: Channel,
+    #[nested(id_prefix = "d", group = "D")]
+    d: Channel,
     #[id = "xfade"]
     crossfader: FloatParam,
     #[id = "master"]
@@ -68,8 +104,11 @@ struct MixerParams {
 impl Default for MixerParams {
     fn default() -> Self {
         MixerParams {
-            a: Channel::new("A"),
-            b: Channel::new("B"),
+            // A and B start on their own sides, C and D through the middle.
+            a: Channel::new("A", Assign::A),
+            b: Channel::new("B", Assign::B),
+            c: Channel::new("C", Assign::Thru),
+            d: Channel::new("D", Assign::Thru),
             crossfader: FloatParam::new("Crossfader", 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),
             master: FloatParam::new("Master", 0.0, FloatRange::Linear { min: -24.0, max: 6.0 })
@@ -78,20 +117,34 @@ impl Default for MixerParams {
     }
 }
 
+/// The mixer's channels.
+pub const CHANNELS: usize = 4;
+
 pub struct Mixer {
     params: Arc<MixerParams>,
     /// [channel][left/right]
-    iso: [[Isolator; 2]; 2],
+    iso: [[Isolator; 2]; CHANNELS],
+    filter: [[Filter; 2]; CHANNELS],
 }
 
 impl Default for Mixer {
-    fn default() -> Self { Mixer { params: Arc::new(MixerParams::default()), iso: [[Isolator::new(48_000.0); 2]; 2] } }
+    fn default() -> Self {
+        Mixer { params: Arc::new(MixerParams::default()), iso: [[Isolator::new(48_000.0); 2]; CHANNELS], filter: [[Filter::new(48_000.0); 2]; CHANNELS] }
+    }
 }
 
-/// One channel's gains for this sample (advancing its smoothers).
-fn gains(c: &Channel) -> (f32, f32, f32, f32) {
-    let pre = db_to_gain(c.trim.smoothed.next()) * fader(c.fader.smoothed.next());
-    (pre, db_to_gain(c.low.smoothed.next()), db_to_gain(c.mid.smoothed.next()), db_to_gain(c.high.smoothed.next()))
+/// One channel's settings for this sample (advancing its smoothers).
+struct Gains { pre: f32, low: f32, mid: f32, high: f32, filter: f32, side: Side }
+
+fn gains(c: &Channel) -> Gains {
+    Gains {
+        pre: db_to_gain(c.trim.smoothed.next()) * fader(c.fader.smoothed.next()),
+        low: db_to_gain(c.low.smoothed.next()),
+        mid: db_to_gain(c.mid.smoothed.next()),
+        high: db_to_gain(c.high.smoothed.next()),
+        filter: c.filter.smoothed.next(),
+        side: c.assign.value().into(),
+    }
 }
 
 impl Plugin for Mixer {
@@ -104,8 +157,8 @@ impl Plugin for Mixer {
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
         main_input_channels: NonZeroU32::new(2),
         main_output_channels: NonZeroU32::new(2),
-        aux_input_ports: &[new_nonzero_u32(2)],
-        names: PortNames { main_input: Some("Deck A"), aux_inputs: &["Deck B"], ..PortNames::const_default() },
+        aux_input_ports: &[new_nonzero_u32(2), new_nonzero_u32(2), new_nonzero_u32(2)],
+        names: PortNames { main_input: Some("Deck A"), aux_inputs: &["Deck B", "Deck C", "Deck D"], ..PortNames::const_default() },
         ..AudioIOLayout::const_default()
     }];
 
@@ -115,26 +168,32 @@ impl Plugin for Mixer {
     fn params(&self) -> Arc<dyn Params> { self.params.clone() }
 
     fn initialize(&mut self, _: &AudioIOLayout, cfg: &BufferConfig, _: &mut impl InitContext<Self>) -> bool {
-        self.iso = [[Isolator::new(cfg.sample_rate); 2]; 2];
+        self.iso = [[Isolator::new(cfg.sample_rate); 2]; CHANNELS];
+        self.filter = [[Filter::new(cfg.sample_rate); 2]; CHANNELS];
         true
     }
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _: &mut impl ProcessContext<Self>) -> ProcessStatus {
         let p = &self.params;
-        let b_in = aux.inputs.first_mut().map(|b| b.as_slice_immutable());
+        // Channels B..D: the aux inputs (absent ports are silence).
+        let aux_in: [Option<&[&mut [f32]]>; CHANNELS - 1] = {
+            let mut it = aux.inputs.iter_mut().map(|b| &*b.as_slice_immutable());
+            [it.next(), it.next(), it.next()]
+        };
         let main = buffer.as_slice();
         let frames = main.first().map_or(0, |c| c.len());
         for i in 0..frames {
-            let (pa, la, ma, ha) = gains(&p.a);
-            let (pb, lb, mb, hb) = gains(&p.b);
-            let (xa, xb) = crossfader(p.crossfader.smoothed.next());
+            let g = [gains(&p.a), gains(&p.b), gains(&p.c), gains(&p.d)];
+            let xf = crossfader(p.crossfader.smoothed.next());
             let master = db_to_gain(p.master.smoothed.next());
             for ch in 0..main.len().min(2) {
-                let a = main[ch][i];
-                let b = b_in.as_ref().and_then(|s| s.get(ch)).map_or(0.0, |c| c[i]);
-                let a = self.iso[0][ch].run(a * pa, la, ma, ha) * xa;
-                let b = self.iso[1][ch].run(b * pb, lb, mb, hb) * xb;
-                main[ch][i] = (a + b) * master;
+                let mut sum = 0.0;
+                for (c, g) in g.iter().enumerate() {
+                    let x = if c == 0 { main[ch][i] } else { aux_in[c - 1].and_then(|s| s.get(ch)).map_or(0.0, |s| s[i]) };
+                    let y = self.iso[c][ch].run(x * g.pre, g.low, g.mid, g.high);
+                    sum += self.filter[c][ch].run(y, g.filter) * side_gain(g.side, xf);
+                }
+                main[ch][i] = sum * master;
             }
         }
         ProcessStatus::Normal
@@ -143,7 +202,7 @@ impl Plugin for Mixer {
 
 impl ClapPlugin for Mixer {
     const CLAP_ID: &'static str = "com.audiodestrukt.overdeck-mixer";
-    const CLAP_DESCRIPTION: Option<&'static str> = Some("A reference two-channel DJ mixer for testing decks");
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("A four-channel DJ mixer: trim, isolator EQ, filter, faders, crossfader with assign");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Mixing, ClapFeature::Stereo];

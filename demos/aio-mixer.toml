@@ -1,0 +1,149 @@
+# Four freedj decks through the four-channel mixer, on the all-in-one screen:
+#   overdeck run demos/aio-mixer.toml --aio
+# (OVERDECK_TAB=mixer opens on the MIXER tab.)  Set TRACK_A..TRACK_D first.
+# A scripted run so the mixer moves by itself; take any control yourself.
+#   1 s   A plays, B plays under the crossfader (on A)
+#   6-12  crossfader to the middle, B's bass held out
+#   14    the bass swap: A's lows out, B's in
+#   18-24 crossfader over to B; A's filter sweeps up and away
+#   26    C comes in THRU (the crossfader can't touch it), filtered, opening up
+#   34    D on its fader, through an insert (the mixer plugin used as an EQ)
+sample_rate = 48000
+block = 512
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_B"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_C"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_D"
+# Inserts: any CLAP effect, in order, before the channel.  Here the mixer
+# plugin itself stands in as a three-band EQ with the highs rolled off.
+fx     = [{ plugin = "target/release/liboverdeck_mixer.so", set = { "A High" = -12.0 } }]
+
+[mixer]
+plugin = "target/release/liboverdeck_mixer.so"
+inputs = [0, 1, 2, 3]
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "Crossfader"
+value = 0.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "B Low"
+value = -26.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "C Fader"
+value = 0.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "D Fader"
+value = 0.0
+
+[[step]]
+at = 1.0
+deck = 0
+play = true
+
+[[step]]
+at = 1.0
+deck = 1
+play = true
+
+[[automate]]
+at = 6.0
+to = 12.0
+target = "mixer"
+param = "Crossfader"
+from = 0.0
+value = 0.5
+
+[[automate]]
+at = 14.0
+to = 15.0
+target = "mixer"
+param = "A Low"
+from = 0.0
+value = -26.0
+
+[[automate]]
+at = 14.0
+to = 15.0
+target = "mixer"
+param = "B Low"
+from = -26.0
+value = 0.0
+
+[[automate]]
+at = 18.0
+to = 24.0
+target = "mixer"
+param = "Crossfader"
+from = 0.5
+value = 1.0
+
+[[automate]]
+at = 18.0
+to = 24.0
+target = "mixer"
+param = "A Filter"
+from = 0.0
+value = 0.9
+
+[[step]]
+at = 25.0
+deck = 2
+play = true
+
+[[automate]]
+at = 26.0
+target = "mixer"
+param = "C Filter"
+value = -0.75
+
+[[automate]]
+at = 26.0
+to = 28.0
+target = "mixer"
+param = "C Fader"
+from = 0.0
+value = 0.8
+
+[[automate]]
+at = 28.0
+to = 34.0
+target = "mixer"
+param = "C Filter"
+from = -0.75
+value = 0.0
+
+[[step]]
+at = 33.0
+deck = 3
+play = true
+
+[[automate]]
+at = 34.0
+to = 38.0
+target = "mixer"
+param = "D Fader"
+from = 0.0
+value = 0.7

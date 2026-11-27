@@ -1,0 +1,80 @@
+# Four decks into the four-channel mixer.  Everyone plays from 1 s.
+# The crossfader sits on B; B's fader is down, so the mix is C and D
+# (THRU, the crossfader can't touch them).  D's fader is down too: the mix
+# is C alone.  Deck 3 has an insert (the mixer plugin itself, used as an
+# EQ: its channel A with the lows killed).
+#   5 s  C's filter goes high-pass: the bass leaves the mix.
+#   7 s  C is assigned to A: the crossfader (on B) takes it out.
+sample_rate = 48000
+block = 256
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_B"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+fx     = [{ plugin = "MIXER", set = { "A Low" = -26.0 } }]
+
+[mixer]
+plugin = "MIXER"
+inputs = [0, 1, 2, 3]
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "Crossfader"
+value = 1.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "B Fader"
+value = 0.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "D Fader"
+value = 0.0
+
+[[step]]
+at = 1.0
+deck = 0
+play = true
+
+[[step]]
+at = 1.0
+deck = 1
+play = true
+
+[[step]]
+at = 1.0
+deck = 2
+play = true
+
+[[step]]
+at = 1.0
+deck = 3
+play = true
+
+[[automate]]
+at = 5.0
+target = "mixer"
+param = "C Filter"
+value = 0.85
+
+[[automate]]
+at = 7.0
+target = "mixer"
+param = "C Assign"
+value = 0          # A

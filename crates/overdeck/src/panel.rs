@@ -3,7 +3,8 @@
 //! JSON object a line, both ways:
 //!
 //! host → panel
-//!   `{"kind":"params","params":[{"id":1,"name":"A Low","value":0.81,"text":"+0.0","default":0.81}]}`  the mixer's, on connect
+//!   `{"kind":"params","params":[{"id":1,"name":"A Low","value":0.81,"text":"+0.0","default":0.81,"min":0,"max":1}]}`  the mixer's, on connect
+//!                                                                    (a choice, like "A Assign", is 0..its last index)
 //!   `{"kind":"values","values":[[1,0.81,"+0.0"], …]}`                                           ~30 times a second
 //!   `{"kind":"decks","decks":[{"title":"…","playing":true,"pitch":"+2.40","elapsed":61.2,"cols":[[l,m,h],…]}]}`
 //!                                                                    ~30 times a second; `cols` = waveform columns since the last
@@ -39,7 +40,7 @@ pub struct DeckView {
 }
 
 #[derive(Serialize)]
-struct ParamInfo<'a> { id: u32, name: &'a str, value: f64, text: String, default: f64 }
+struct ParamInfo<'a> { id: u32, name: &'a str, value: f64, text: String, default: f64, min: f64, max: f64 }
 
 #[derive(Deserialize)]
 struct Set { id: u32, value: f64 }
@@ -100,7 +101,7 @@ impl Panel {
                     if let Some(m) = mixer {
                         let params: Vec<_> = m.params().iter().map(|p| {
                             let value = m.get_value(p.id).unwrap_or(p.default);
-                            ParamInfo { id: p.id, name: &p.name, value, text: m.value_to_text(p.id, value).unwrap_or_default(), default: p.default }
+                            ParamInfo { id: p.id, name: &p.name, value, text: m.value_to_text(p.id, value).unwrap_or_default(), default: p.default, min: p.min, max: p.max }
                         }).collect();
                         self.send(&serde_json::json!({ "kind": "params", "params": params }));
                     }

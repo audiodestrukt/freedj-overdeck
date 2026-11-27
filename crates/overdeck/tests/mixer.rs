@@ -27,11 +27,11 @@ fn rms(ch: usize, s: &[f32], sec: usize, low: bool) -> f32 {
     (acc / n as f32).sqrt()
 }
 
-#[test]
-fn the_mixer_crossfades_and_kills_bass_on_cue() {
+/// Render a fixture (TRACK_A / TRACK_B / MIXER filled in) for `secs`; its output dir.
+fn render(fixture: &str, secs: u32) -> Option<PathBuf> {
     if std::env::var("OVERDECK_E2E").as_deref() != Ok("1") {
         eprintln!("skipped: set OVERDECK_E2E=1");
-        return;
+        return None;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let freedj = root.join("../freedj-3000");
@@ -39,16 +39,49 @@ fn the_mixer_crossfades_and_kills_bass_on_cue() {
     let b = std::env::var("TRACK_B").map(PathBuf::from).unwrap_or(freedj.join("amplificate.mp3"));
     let mixer = root.join("target/release/liboverdeck_mixer.so");
     assert!(mixer.is_file(), "build the mixer first: cargo build --release -p overdeck-mixer");
-    let tmp = root.join("target/tmp/e2e-mixer");
+    let tmp = root.join("target/tmp").join(format!("e2e-{fixture}"));
     std::fs::create_dir_all(&tmp).unwrap();
-    let cfg = std::fs::read_to_string(root.join("tests/fixtures/mixer.toml")).unwrap()
+    let cfg = std::fs::read_to_string(root.join(format!("tests/fixtures/{fixture}.toml"))).unwrap()
         .replace("TRACK_A", &a.to_string_lossy()).replace("TRACK_B", &b.to_string_lossy())
         .replace("MIXER", &mixer.to_string_lossy());
-    std::fs::write(tmp.join("mixer.toml"), cfg).unwrap();
+    std::fs::write(tmp.join("cfg.toml"), cfg).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_overdeck"))
-        .args(["render", tmp.join("mixer.toml").to_str().unwrap(), "--seconds", "11", "--out", tmp.join("out").to_str().unwrap()])
+        .args(["render", tmp.join("cfg.toml").to_str().unwrap(), "--seconds", &secs.to_string(), "--out", tmp.join("out").to_str().unwrap()])
         .status().unwrap();
     assert!(st.success(), "overdeck render failed");
+    Some(tmp)
+}
+
+#[test]
+fn four_channels_thru_filter_assign_and_an_insert() {
+    let Some(tmp) = render("four-channel", 9) else { return };
+    let (cm, m) = read(&tmp.join("out/mix.wav"));
+    let (_, c) = read(&tmp.join("out/deck2.wav"));
+    let (_, d) = read(&tmp.join("out/deck3.wav"));
+    // Before 5 s: the mix is C alone (B and D faders down, A off the crossfader).
+    let (c3, m3) = (rms(2, &c, 3, false), rms(cm, &m, 3, false));
+    eprintln!("3 s: C {c3:.3} mix {m3:.3}");
+    assert!(c3 > 0.05, "deck C is playing");
+    assert!((m3 / c3 - 1.0).abs() < 0.1, "THRU: C is in the mix with the crossfader on B ({m3} vs {c3})");
+    // The insert on deck 3 (same track as C) killed its lows; its stem is post-insert.
+    let (cl, dl, d3) = (rms(2, &c, 3, true), rms(2, &d, 3, true), rms(2, &d, 3, false));
+    eprintln!("3 s bass: C {cl:.3}, D (insert, lows killed) {dl:.3}; D {d3:.3}");
+    assert!(dl < cl * 0.25, "the insert took out deck D's bass");
+    assert!(d3 > 0.03, "and left the rest of it");
+    // 6 s: C's filter high-passes: the bass leaves the mix.
+    let (ml3, ml6, m6) = (rms(cm, &m, 3, true), rms(cm, &m, 6, true), rms(cm, &m, 6, false));
+    eprintln!("mix bass: 3 s {ml3:.3}, 6 s (C filter HP) {ml6:.3}; mix at 6 s {m6:.3}");
+    assert!(ml6 < ml3 * 0.2, "C's high-pass takes the bass out");
+    assert!(m6 > 0.003, "and leaves some top");
+    // 8 s: C assigned to A, the crossfader on B: silence.
+    let m8 = rms(cm, &m, 8, false);
+    eprintln!("8 s (C on A, crossfader on B): mix {m8:.4}");
+    assert!(m8 < 0.005, "assigning C to A puts it under the crossfader");
+}
+
+#[test]
+fn the_mixer_crossfades_and_kills_bass_on_cue() {
+    let Some(tmp) = render("mixer", 11) else { return };
 
     let (cm, m) = read(&tmp.join("out/mix.wav"));
     let (_, da) = read(&tmp.join("out/deck0.wav"));

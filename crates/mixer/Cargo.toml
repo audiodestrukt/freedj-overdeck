@@ -1,6 +1,6 @@
 [package]
 name        = "overdeck-mixer"
-description = "A reference two-channel DJ mixer plugin (CLAP / VST3) for testing decks: trim, 3-band isolator EQ, channel faders, crossfader"
+description = "A four-channel DJ mixer plugin (CLAP / VST3): trim, 3-band isolator EQ, filter, channel faders, crossfader with assign"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

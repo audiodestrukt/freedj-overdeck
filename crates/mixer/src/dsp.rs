@@ -85,6 +85,59 @@ impl Isolator {
     }
 }
 
+/// The one-knob DJ filter: left of centre a low-pass coming down from
+/// 20 kHz, right of centre a high-pass going up from 20 Hz, dry in a small
+/// dead zone at the centre.  A state-variable filter (Simper's trapezoidal
+/// SVF), so the cutoff can move every sample without zipper or blow-up.
+#[derive(Clone, Copy)]
+pub struct Filter { rate: f32, ic1: f32, ic2: f32 }
+
+/// The knob's dead zone around the centre (of -1..1): dry.
+pub const FILTER_DEAD: f32 = 0.03;
+/// The filter's resonance (Q): a little bite at the cutoff, as DJ filters have.
+const FILTER_Q: f32 = 1.2;
+
+/// The knob's cutoff: low-pass from 20 kHz down to 60 Hz on the left, high-pass
+/// from 20 Hz up to 10 kHz on the right (exponential, as the ear hears it).
+pub fn filter_cutoff(knob: f32) -> Option<(bool, f32)> {
+    let k = knob.clamp(-1.0, 1.0);
+    if k.abs() < FILTER_DEAD { return None; }
+    let t = (k.abs() - FILTER_DEAD) / (1.0 - FILTER_DEAD);
+    Some(if k < 0.0 { (false, 20_000.0 * (60.0f32 / 20_000.0).powf(t)) } else { (true, 20.0 * (10_000.0f32 / 20.0).powf(t)) })
+}
+
+impl Filter {
+    pub fn new(rate: f32) -> Filter { Filter { rate, ic1: 0.0, ic2: 0.0 } }
+
+    /// One sample through at the knob's position (-1..1).
+    #[inline]
+    pub fn run(&mut self, x: f32, knob: f32) -> f32 {
+        // Always run the filter, so its state is warm when the knob leaves the centre.
+        let (high, hz) = filter_cutoff(knob).unwrap_or((false, 20_000.0));
+        let g = (PI * hz.min(self.rate * 0.45) / self.rate).tan();
+        let k = 1.0 / FILTER_Q;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.ic2;
+        let v1 = a1 * self.ic1 + a2 * v3;
+        let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        if knob.abs() < FILTER_DEAD { x } else if high { x - k * v1 - v2 } else { v2 }
+    }
+}
+
+/// Which side of the crossfader a channel is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side { A, Thru, B }
+
+/// A channel's gain from the crossfader, given its side and the crossfader's
+/// gains for A and B.
+pub fn side_gain(side: Side, (a, b): (f32, f32)) -> f32 {
+    match side { Side::A => a, Side::B => b, Side::Thru => 1.0 }
+}
+
 /// The crossfader's gains for A and B at position `x` (0 = A, 1 = B):
 /// constant power, so a blend through the middle doesn't dip.
 pub fn crossfader(x: f32) -> (f32, f32) {
@@ -132,6 +185,53 @@ mod tests {
         assert!(db(12000.0, (1.0, 1.0, 0.0)) < -40.0, "high kill: 12 kHz gone");
         assert!(db(1000.0, (0.0, 1.0, 0.0)).abs() < 0.5, "1 kHz untouched by the low and high kills");
         assert!(db(60.0, (1.0, 0.0, 0.0)).abs() < 0.5, "60 Hz untouched by the mid and high kills");
+    }
+
+    fn filter_db(hz: f32, knob: f32) -> f32 {
+        let mut f = Filter::new(RATE);
+        let n = RATE as usize;
+        let mut acc = 0.0f64;
+        for i in 0..n {
+            let y = f.run((2.0 * PI * hz * i as f32 / RATE).sin(), knob);
+            if i >= n / 2 { acc += f64::from(y * y); }
+        }
+        20.0 * (((acc / (n / 2) as f64).sqrt() * std::f64::consts::SQRT_2) as f32).log10()
+    }
+
+    #[test]
+    fn the_filter_is_dry_at_the_centre() {
+        for hz in [40.0, 1000.0, 12000.0] { assert!(filter_db(hz, 0.0).abs() < 0.01, "{hz} Hz"); }
+        assert!(filter_cutoff(0.02).is_none());
+    }
+
+    #[test]
+    fn the_filter_cuts_highs_to_the_left_and_lows_to_the_right() {
+        assert!(filter_db(5000.0, -0.8) < -30.0, "low-pass well down: 5 kHz gone");
+        assert!(filter_db(60.0, -0.8).abs() < 3.0, "and 60 Hz kept");
+        assert!(filter_db(100.0, 0.8) < -30.0, "high-pass well up: 100 Hz gone");
+        assert!(filter_db(12000.0, 0.8).abs() < 3.0, "and 12 kHz kept");
+        // Just off the centre it's nearly transparent (no jump leaving the dead zone).
+        assert!(filter_db(1000.0, -0.05).abs() < 0.5 && filter_db(1000.0, 0.05).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_filter_stays_stable_when_swept_hard() {
+        let mut f = Filter::new(RATE);
+        let mut peak = 0.0f32;
+        for i in 0..RATE as usize {
+            let knob = (i as f32 / 2000.0).sin();   // a fast sweep, both ways
+            let y = f.run(if i % 97 == 0 { 1.0 } else { 0.0 }, knob);
+            peak = peak.max(y.abs());
+        }
+        assert!(peak.is_finite() && peak < 4.0, "peak {peak}");
+    }
+
+    #[test]
+    fn thru_ignores_the_crossfader() {
+        let x = crossfader(1.0);
+        assert!(side_gain(Side::A, x) < 1e-6);
+        assert_eq!(side_gain(Side::Thru, x), 1.0);
+        assert!((side_gain(Side::B, x) - 1.0).abs() < 1e-6);
     }
 
     #[test]
