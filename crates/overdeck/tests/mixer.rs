@@ -52,8 +52,9 @@ fn render(fixture: &str, secs: u32) -> Option<PathBuf> {
     let tmp = root.join("target/tmp").join(format!("e2e-{fixture}"));
     std::fs::create_dir_all(&tmp).unwrap();
     let cfg = std::fs::read_to_string(root.join(format!("tests/fixtures/{fixture}.toml"))).unwrap()
-        .replace("TRACK_A", &a.to_string_lossy()).replace("TRACK_B", &b.to_string_lossy())
-        .replace("MIXER", &mixer.to_string_lossy());
+        // TOML strings take \ as an escape: Windows paths go with /.
+        .replace("TRACK_A", &a.to_string_lossy().replace('\\', "/")).replace("TRACK_B", &b.to_string_lossy().replace('\\', "/"))
+        .replace("MIXER", &mixer.to_string_lossy().replace('\\', "/"));
     std::fs::write(tmp.join("cfg.toml"), cfg).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_overdeck"))
         .args(["render", tmp.join("cfg.toml").to_str().unwrap(), "--seconds", &secs.to_string(), "--out", tmp.join("out").to_str().unwrap()])

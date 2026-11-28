@@ -21,7 +21,7 @@ fn render(name: &str, clock: &str, secs: u32) -> (Child, PathBuf) {
     let tmp = root().join("target/tmp").join(format!("clock-{name}"));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let cfg = format!("sample_rate = 48000\nblock = 256\n\n[clock]\n{clock}\n\n[[deck]]\nplugin = \"{}\"\n", click_plugin().unwrap().display());
+    let cfg = format!("sample_rate = 48000\nblock = 256\n\n[clock]\n{clock}\n\n[[deck]]\nplugin = \"{}\"\n", click_plugin().unwrap().display().to_string().replace('\\', "/"));   // TOML strings take \ as an escape: Windows paths go with /
     std::fs::write(tmp.join("cfg.toml"), cfg).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_overdeck"))
         .args(["render", tmp.join("cfg.toml").to_str().unwrap(), "--seconds", &secs.to_string(), "--out", tmp.join("out").to_str().unwrap()])
