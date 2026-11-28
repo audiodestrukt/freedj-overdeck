@@ -13,6 +13,8 @@
 
 mod clock;
 mod config;
+mod control;
+mod remote;
 mod deck;
 mod engine;
 mod input;
@@ -236,7 +238,7 @@ fn drivers(cfg: &Config) -> Result<Vec<Box<dyn Driver>>> {
 
 /// The main thread's loop until `done`: hardware → ODP → decks, scripted
 /// parameter moves, and the plugins' main-thread callbacks.
-fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], tx: &mut Sender, bands: &mut [rtrb::Consumer<engine::Bands>], done: &AtomicBool) {
+fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], tx: &mut Sender, bands: &mut [rtrb::Consumer<engine::Bands>], remote: &mut remote::Remote, done: &AtomicBool) {
     let mut panel = start_panel(h);
     let mut cmds = Vec::new();
     let library = library(h);
@@ -250,17 +252,34 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
     let mut inputs = Vec::new();
     let mut evs = Vec::new();
     let mut last: std::collections::HashMap<(usize, u32), f64> = Default::default();
-    let decks = &mut h.decks;
+    let mut outs = Vec::new();
     while !done.load(Ordering::Acquire) {
         let now = t0.elapsed();
         inputs.clear();
         for d in drivers.iter_mut() { d.poll(now, &mut inputs); }
         for i in &inputs {
-            let Some(deck) = decks.get_mut(i.deck as usize) else { continue };
+            let Some(deck) = h.decks.get_mut(i.deck as usize) else { continue };
             log::info!("overdeck: {:6.2} s deck {} {:?}", now.as_secs_f64(), i.deck, i.control);
             evs.clear();
             deck.adapter.map(i.control, &mut evs);
             for e in &evs { tx.send(i.deck as usize, *e); }
+        }
+        // MIDI and OSC.
+        outs.clear();
+        remote.poll(h, &mut outs);
+        for o in outs.drain(..) {
+            let (d, control) = match o {
+                control::Out::Param { ring, id, value } => { tx.send(ring, clap_host::ParamEvent { frame: 0, id, value }); continue }
+                control::Out::Tempo(bpm) => { if let Some(c) = &h.clock { c.set_tempo(bpm) } continue }
+                control::Out::PlayToggle(d) => (d, odp::Control::Play(!views.get(usize::from(d)).is_some_and(|v| v.playing))),
+                control::Out::Deck(d, c) => (d, c),
+            };
+            let Some(deck) = h.decks.get_mut(usize::from(d)) else { continue };
+            log::debug!("overdeck: remote: deck {d} {control:?}");
+            if let odp::Control::Play(p) = control { views[usize::from(d)].playing = p; }   // a second toggle before the plugin answers
+            evs.clear();
+            deck.adapter.map(control, &mut evs);
+            for e in &evs { tx.send(usize::from(d), *e); }
         }
         // Scripted parameter moves, in the parameter's own units.
         let t = now.as_secs_f64();
@@ -276,7 +295,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
             if a.done { log::info!("overdeck: {t:6.2} s {} {} = {}", c.target, c.param, c.value); }
             last.insert((a.ring, a.id), plain);
             let inst = match a.who {
-                Target::Deck(d) => &decks[d].inst,
+                Target::Deck(d) => &h.decks[d].inst,
                 Target::Mixer => h.mixer.as_ref().unwrap(),
                 Target::Fx(d, k) => &h.fx[d][k],
             };
@@ -295,7 +314,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         last_tick = Instant::now();
         for (i, v) in views.iter_mut().enumerate() {
             while let Ok(b) = bands[i].pop() { v.cols.push(b); }
-            let inst = &decks[i].inst;
+            let inst = &h.decks[i].inst;
             v.playing = inst.param("Play").and_then(|p| inst.get_value(p.id)).is_some_and(|x| x > 0.5);
             if let Some(p) = inst.param("Pitch") {
                 if let Some(x) = inst.get_value(p.id) { v.pitch = inst.value_to_text(p.id, x).unwrap_or_default(); }
@@ -308,21 +327,23 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         }
         if let Some(p) = &mut panel {
             cmds.clear();
+            for (id, what) in remote.learned.drain(..) { p.notify(&serde_json::json!({ "kind": "learned", "id": id, "what": what })); }
             p.poll(h.mixer.as_ref(), h.clock.as_deref(), h.levels.as_deref(), &mut views, &library, &mut cmds);
             // The unit's screen is the app: closing it ends the run.
             if p.ended && h.screen.as_deref() == Some("aio") { log::info!("overdeck: the screen closed; stopping"); break; }
             for c in cmds.drain(..) {
                 match c {
                     panel::Cmd::Tempo(bpm) => if let Some(c) = &h.clock { c.set_tempo(bpm) },
-                    panel::Cmd::Set(id, value) => tx.send(decks.len(), clap_host::ParamEvent { frame: 0, id, value }),
-                    panel::Cmd::Deck(d, control) => if let Some(deck) = decks.get_mut(d as usize) {
+                    panel::Cmd::Learn(id) => { log::info!("midi: learn: move a control for parameter {id}"); remote.learning = Some(id) }
+                    panel::Cmd::Set(id, value) => tx.send(h.decks.len(), clap_host::ParamEvent { frame: 0, id, value }),
+                    panel::Cmd::Deck(d, control) => if let Some(deck) = h.decks.get_mut(d as usize) {
                         log::info!("overdeck: screen: deck {d} {control:?}");
                         if matches!(control, odp::Control::Cue(true)) { views[d as usize].elapsed = 0.0; }
                         evs.clear();
                         deck.adapter.map(control, &mut evs);
                         for e in &evs { tx.send(d as usize, *e); }
                     },
-                    panel::Cmd::Load(d, path) => if let Some(deck) = decks.get(d as usize) {
+                    panel::Cmd::Load(d, path) => if let Some(deck) = h.decks.get(d as usize) {
                         match deck::set_track(&deck.inst, &path) {
                             Ok(()) => {
                                 log::info!("overdeck: screen: deck {d} loads {}", path.display());
@@ -338,7 +359,8 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         } else {
             for v in views.iter_mut() { v.cols.clear(); }
         }
-        for p in decks.iter().map(|d| &d.inst).chain(h.mixer.iter()).chain(h.fx.iter().flatten()) { p.idle(); }
+        remote.send(h);
+        for p in h.decks.iter().map(|d| &d.inst).chain(h.mixer.iter()).chain(h.fx.iter().flatten()) { p.idle(); }
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -439,7 +461,8 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
         let d = Arc::clone(&done);
         std::thread::spawn(move || { std::thread::sleep(Duration::from_secs_f64(s)); d.store(true, Ordering::Release) });
     }
-    main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &done);
+    let mut remote = remote::Remote::new(cfg, &h);
+    main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &mut remote, &done);
     drop(stream);   // the processors go with the stream, before the instances
     reporting.store(false, Ordering::Release);
     let _ = reporter.join();
@@ -493,7 +516,8 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
         drop(eng);   // the processors stop on this thread, as CLAP wants
         Ok(())
     })?;
-    main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &done);
+    let mut remote = remote::Remote::new(cfg, &h);
+    main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &mut remote, &done);
     audio.join().map_err(|_| anyhow::anyhow!("audio thread panicked"))??;
     log::info!("overdeck: wrote {}", dir.display());
     Ok(())

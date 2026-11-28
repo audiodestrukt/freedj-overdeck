@@ -112,6 +112,10 @@ impl Meters {
 
 #[derive(Default)]
 pub struct State {
+    /// MIDI learn: the parameter waiting for a MIDI control.
+    pub learning: Option<u32>,
+    /// The last thing learned and when, for a moment on screen.
+    pub learned: Option<(String, std::time::Instant)>,
     pub clock: Option<Clock>,
     pub meters: Meters,
     pub params: Vec<Param>,
@@ -170,6 +174,13 @@ fn main() -> eframe::Result<()> {
                         if let Some(p) = s.params.iter_mut().find(|p| p.id == id) { p.value = v; p.text = t; }
                     },
                     "library" => s.library = m.tracks.unwrap_or_default(),
+                    "learned" => {
+                        let id = m.rest.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        let what = m.rest.get("what").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                        let name = s.params.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                        if s.learning == Some(id) { s.learning = None; }
+                        s.learned = Some((format!("{what} → {name}"), std::time::Instant::now()));
+                    }
                     "meters" => if let Ok(r) = serde_json::from_value::<MetersMsg>(serde_json::Value::Object(m.rest.clone())) { s.meters.take(r) },
                     "clock" => s.clock = serde_json::from_value(serde_json::Value::Object(m.rest)).ok(),
                     "decks" => {

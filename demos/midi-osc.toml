@@ -1,0 +1,47 @@
+# MIDI and OSC: two freedj decks through the mixer, played from a MIDI
+# controller and/or an OSC app (TouchOSC, Open Stage Control, a script).
+#   overdeck run demos/midi-osc.toml --aio          # set TRACK_A / TRACK_B first
+# Change `port` to part of your controller's name (overdeck logs every MIDI
+# input it opens), and the numbers to what your controller sends.  Or skip
+# the map: right-click any knob, fader or key on the screen and move a
+# control to learn it (kept in ~/.config/overdeck/midi-learned.toml).
+sample_rate = 48000
+block = 256
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_B"
+
+[mixer]
+plugin = "target/release/liboverdeck_mixer.so"
+inputs = [0, 1]
+
+[[midi]]
+port = "DJ2Go"
+map = [
+  # Faders and crossfader (absolute CCs, with soft takeover).
+  { cc = 7,  channel = 1, target = "mixer", param = "A Fader" },
+  { cc = 7,  channel = 2, target = "mixer", param = "B Fader" },
+  { cc = 8,  channel = 1, target = "mixer", param = "Crossfader" },
+  # EQ.
+  { cc = 22, channel = 1, target = "mixer", param = "A Low" },
+  { cc = 22, channel = 2, target = "mixer", param = "B Low" },
+  # Transport: PLAY toggles, CUE while held, jog touch and turn.
+  { note = 59, channel = 1, deck = 0, control = "play" },
+  { note = 51, channel = 1, deck = 0, control = "cue" },
+  { note = 59, channel = 2, deck = 1, control = "play" },
+  { note = 51, channel = 2, deck = 1, control = "cue" },
+  { cc = 25, channel = 1, deck = 0, control = "jog", relative = true },
+  { cc = 25, channel = 2, deck = 1, control = "jog", relative = true },
+  # Pitch faders: ± 8 %.
+  { cc = 13, channel = 1, deck = 0, control = "pitch", range = 8 },
+  { cc = 13, channel = 2, deck = 1, control = "pitch", range = 8 },
+]
+
+[osc]
+listen = 9000              # e.g. /overdeck/mixer/A_Fader/norm 0.5, /overdeck/deck/0/play 1
+send   = "127.0.0.1:9001"  # changes go back out (send /overdeck/sync to get everything)

@@ -64,6 +64,12 @@ pub struct Config {
     /// The host's clock (tempo, Ableton Link): every plugin's transport.
     #[serde(default)]
     pub clock: crate::clock::ClockCfg,
+    /// MIDI controllers and what their controls move.
+    #[serde(default)]
+    pub midi: Vec<crate::control::MidiCfg>,
+    /// OSC in (and out).
+    #[serde(default)]
+    pub osc: Option<crate::control::OscCfg>,
     /// Scripted moves of any plugin's parameter (the mixer's, mostly).
     #[serde(rename = "automate", default)]
     pub automation: Vec<Automate>,

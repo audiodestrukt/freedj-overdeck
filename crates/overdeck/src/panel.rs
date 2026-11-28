@@ -68,7 +68,7 @@ struct DeckMsg { deck: u8, play: Option<bool>, cue: Option<bool>, touch: Option<
 struct Load { deck: u8, path: String }
 
 #[derive(Deserialize)]
-struct FromPanel { set: Option<Set>, deck: Option<DeckMsg>, load: Option<Load>, tempo: Option<f64> }
+struct FromPanel { set: Option<Set>, deck: Option<DeckMsg>, load: Option<Load>, tempo: Option<f64>, learn: Option<u32> }
 
 /// What a panel asked for.
 pub enum Cmd {
@@ -76,6 +76,8 @@ pub enum Cmd {
     Deck(u8, Control),
     Load(u8, PathBuf),
     Tempo(f64),
+    /// MIDI learn: the next control moved drives this mixer parameter.
+    Learn(u32),
 }
 
 pub struct Panel {
@@ -105,6 +107,9 @@ impl Panel {
         listener.set_nonblocking(true)?;
         Ok(Panel { listener, path, client: None, last_sent: Instant::now(), ended: false })
     }
+
+    /// Tell the panel something (a message of its own kind).
+    pub fn notify(&mut self, v: &serde_json::Value) { self.send(v) }
 
     fn send(&mut self, v: &serde_json::Value) {
         let Some((w, _)) = &mut self.client else { return };
@@ -147,6 +152,7 @@ impl Panel {
                         if let Some(s) = m.set { cmds.push(Cmd::Set(s.id, s.value)); }
                         if let Some(l) = m.load { cmds.push(Cmd::Load(l.deck, PathBuf::from(l.path))); }
                         if let Some(t) = m.tempo { cmds.push(Cmd::Tempo(t)); }
+                        if let Some(id) = m.learn { cmds.push(Cmd::Learn(id)); }
                         if let Some(d) = m.deck {
                             let c = match (d.play, d.cue, d.touch, d.pitch, d.jog) {
                                 (Some(b), ..) => Some(Control::Play(b)),

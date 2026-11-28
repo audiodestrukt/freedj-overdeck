@@ -29,6 +29,20 @@ pub fn has_channel(state: &Arc<Mutex<State>>, ch: &str) -> bool {
 }
 
 impl Controls {
+    /// Right-click: MIDI learn for this parameter (the next MIDI control
+    /// moved drives it).  While waiting, the control is outlined.
+    fn learn(&mut self, ui: &egui::Ui, resp: &egui::Response, state: &Arc<Mutex<State>>, out: &mut Stream, id: u32, rect: Rect) {
+        let mut st = state.lock().unwrap();
+        if resp.secondary_clicked() {
+            st.learning = if st.learning == Some(id) { None } else { Some(id) };
+            if st.learning.is_some() { let _ = writeln!(out, "{}", serde_json::json!({ "learn": id })); }
+        }
+        if st.learning == Some(id) {
+            ui.painter().rect_stroke(rect.expand(3.0), 6.0, Stroke::new(2.0, CUE));
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn set(&mut self, state: &Arc<Mutex<State>>, out: &mut Stream, id: u32, v: f64) {
         let mut st = state.lock().unwrap();
         let Some(p) = st.params.iter_mut().find(|p| p.id == id) else { return };
@@ -48,6 +62,7 @@ impl Controls {
         if resp.dragged() { self.set(state, out, p.id, p.value - f64::from(resp.drag_delta().y) / 150.0); }
         if resp.drag_stopped() { self.held = None; }
         if resp.double_clicked() { self.set(state, out, p.id, p.default); }
+        self.learn(ui, &resp, state, out, p.id, rect);
         let (v, text) = state.lock().unwrap().params.iter().find(|q| q.id == p.id).map_or((p.value, p.text.clone()), |q| (q.value, q.text.clone()));
         let v = v as f32;
         let killed = text.contains("kill");
@@ -72,6 +87,7 @@ impl Controls {
         let to_v = |q: Pos2| -> f64 { if vertical { f64::from(1.0 - (q.y - rect.top()) / rect.height()) } else { f64::from((q.x - rect.left()) / rect.width()) } };
         if let (true, Some(q)) = (resp.dragged() || resp.clicked(), resp.interact_pointer_pos()) { self.set(state, out, p.id, to_v(q)); }
         if resp.double_clicked() { self.set(state, out, p.id, p.default); }
+        self.learn(ui, &resp, state, out, p.id, rect);
         let v = state.lock().unwrap().params.iter().find(|q| q.id == p.id).map_or(p.value, |q| q.value) as f32;
         let painter = ui.painter();
         let slot = if vertical { Rect::from_center_size(rect.center(), Vec2::new(6.0, rect.height())) } else { Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0)) };
@@ -106,7 +122,9 @@ impl Controls {
     pub fn toggle(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream, name: &str, label: &str, lit: Color32, rect: Rect) {
         let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
         let on = p.value > 0.5;
-        if ui.interact(rect, ui.id().with(name), Sense::click()).clicked() { self.set(state, out, p.id, if on { 0.0 } else { 1.0 }); }
+        let resp = ui.interact(rect, ui.id().with(name), Sense::click());
+        if resp.clicked() { self.set(state, out, p.id, if on { 0.0 } else { 1.0 }); }
+        self.learn(ui, &resp, state, out, p.id, rect);
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, if on { lit } else { Color32::from_gray(30) });
         painter.rect_stroke(rect, 4.0, Stroke::new(1.0, if on { lit } else { Color32::from_gray(60) }));

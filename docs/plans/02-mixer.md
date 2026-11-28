@@ -89,7 +89,7 @@ In order of how fast a DJ would notice it's gone.
   post-EQ channel meters turn out to matter.
 - **Screen:** a bar on each strip, master L/R, a clip lamp that holds.
 
-### Step 3: MIDI control
+### Step 3: MIDI control (done 2026-11-28, plus OSC; no MIDI out to controller lamps yet)
 
 - This is a surface driver (ARCHITECTURE §1): MIDI in, ODP out. Mixer
   controls are ODP too: a `Control::Param(target, id, value)`, or mixer

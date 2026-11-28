@@ -86,7 +86,17 @@ impl Screen {
                         self.clock(ui);
                         let st = self.state.lock().unwrap();
                         let playing = st.decks.iter().filter(|d| d.playing).count();
-                        ui.label(RichText::new(format!("{} DECKS · {playing} PLAYING", self.n)).size(13.0).color(DIM));
+                        // MIDI learn says what it's doing, in place of the deck count.
+                        let amber = crate::controls::CUE;
+                        if let Some(id) = st.learning {
+                            let name = st.params.iter().find(|p| p.id == id).map_or("", |p| p.name.as_str());
+                            ui.label(RichText::new(format!("MIDI LEARN {name}: move a control (right-click to cancel)")).size(13.0).strong().color(amber));
+                        } else if let Some((what, at)) = st.learned.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 3.0) {
+                            let _ = at;
+                            ui.label(RichText::new(format!("LEARNED {what}")).size(13.0).strong().color(amber));
+                        } else {
+                            ui.label(RichText::new(format!("{} DECKS · {playing} PLAYING", self.n)).size(13.0).color(DIM));
+                        }
                         // The mixer's crossfader, if a mixer runs.
                         if let Some(x) = st.params.iter().find(|p| p.name == "Crossfader") {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(90.0, 14.0), Sense::hover());

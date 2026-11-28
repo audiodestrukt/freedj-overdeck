@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- MIDI and OSC control. `[[midi]]` maps a controller's CCs, notes and
+  pitch bend to any parameter (mixer, inserts, decks), with soft takeover,
+  and to deck controls (PLAY toggles, CUE and jog touch held, relative
+  jog, pitch). MIDI learn: right-click a control on the screen and move a
+  MIDI control; learned mappings are kept in the config dir. `[osc]`
+  listens on UDP (`/overdeck/mixer/A_Fader 0.8`, `/norm` for 0..1,
+  `/overdeck/deck/0/play 1`, `/overdeck/tempo 124`) and sends changes and
+  the clock back out. End-to-end tests: OSC and a virtual MIDI port each
+  pull a fader down, and MIDI learn from the screen binds the next knob
+  moved.
 - A card for decks with no screen of their own (a drum machine, any
   instrument): the plugin's name, bar and beat with a dot per beat (the
   downbeat in amber), the tempo, and its first eight parameters. A freedj

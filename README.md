@@ -139,6 +139,36 @@ each downbeat. It stands in for a drum machine in the demo and the tests.
 freedj decks don't follow the clock yet. They keep their own sync on Pro
 DJ Link.
 
+## MIDI and OSC
+
+Any MIDI controller or OSC app can drive the mixer, the inserts, the decks
+and the clock:
+
+```toml
+[[midi]]
+port = "DJ2Go"   # part of the port's name; every MIDI input if left out
+map = [
+  { cc = 7, channel = 1, target = "mixer", param = "A Fader" },   # soft takeover: no jumps
+  { cc = 9, target = "0.fx1", param = "Mix" },                     # deck 0's second insert
+  { note = 11, deck = 0, control = "play" },                        # play, cue, touch, jog, pitch
+]
+
+[osc]
+listen = 9000              # UDP
+send   = "127.0.0.1:9001"  # changes go back out
+```
+
+Or right-click any control on the screen and move a MIDI control: that's
+MIDI learn, kept in `~/.config/overdeck/midi-learned.toml`. OSC addresses
+are `/overdeck/mixer/A_Fader 0.8` (the parameter's own units),
+`/overdeck/mixer/A_Fader/norm 0.5` (0..1), `/overdeck/fx/0/1/Mix 25`,
+`/overdeck/deck/0/play 1` (also `cue`, `touch`, `jog`, `pitch`) and
+`/overdeck/tempo 124`. Out go `/overdeck/mixer/<name>/norm` and `/text` as
+they change, and `/overdeck/clock bpm beat playing`; send `/overdeck/sync`
+to get everything again. The full reference is in
+`crates/overdeck/src/control.rs`, with an example in
+`demos/midi-osc.toml`.
+
 ## Real decks beside plugin decks
 
 Any deck with an audio out can drive a deck in Overdeck through DVS: a
