@@ -13,7 +13,7 @@
 use crate::{now_s, State, COL_S};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use std::io::Write;
-use std::os::unix::net::UnixStream;
+use crate::Stream;
 use std::sync::{Arc, Mutex};
 
 const BG: Color32 = Color32::from_rgb(10, 12, 15);
@@ -39,7 +39,7 @@ enum Tab { Decks, Perform, Mixer, Browse }
 
 pub struct Screen {
     state: Arc<Mutex<State>>,
-    out: UnixStream,
+    out: Stream,
     n: usize,
     tab: Tab,
     sel: usize,
@@ -49,7 +49,7 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(state: Arc<Mutex<State>>, out: UnixStream, n: usize, screens: Option<String>) -> Screen {
+    pub fn new(state: Arc<Mutex<State>>, out: Stream, n: usize, screens: Option<String>) -> Screen {
         let n = n.clamp(1, 4);
         let decks = screens.map(|t| crate::decks::Decks::new(&t, n));
         // OVERDECK_TAB=mixer|perform|browse|decks picks the first tab (demos, screenshots).

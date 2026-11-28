@@ -1,0 +1,145 @@
+name: Build
+
+# Builds Overdeck on Linux, macOS (Apple Silicon and Intel) and Windows,
+# runs the unit tests, and keeps a zip per platform as a run artifact:
+#   overdeck, overdeck-panel                       the host and its screen
+#   OverdeckMixer.clap, OverdeckClick.clap         the mixer and the click, as CLAP
+#
+#   every push to main and every pull request      →  build + test + zips (artifacts)
+#   git tag v0.1.0 && git push origin v0.1.0       →  the same, and a GitHub release with the zips
+#   Actions tab → "Build" → Run workflow           →  build + zips
+#
+# The end-to-end tests need freedj's plugin and a display, so CI runs the
+# unit tests only (they skip the E2E ones without OVERDECK_E2E=1).
+# freedj decks (OpenDeck.clap) are not in these zips: they come from
+# freedj-3000's own releases.
+#
+# The macOS zips are ad-hoc signed only (no Developer ID, not notarized):
+# the first launch needs right-click → Open, or `xattr -dr
+# com.apple.quarantine` on the unzipped folder.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # the release on a v* tag
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04,   name: linux-x86_64 }
+          - { os: macos-15,       name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+          - { os: windows-latest, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config cmake g++
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Build
+        run: cargo build --release --workspace --locked
+
+      - name: Unit tests
+        run: cargo test --release --workspace --locked
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="overdeck-${{ matrix.name }}"
+          mkdir -p "$out"
+          t=target/release
+          case "${{ runner.os }}" in
+            Linux)
+              cp $t/overdeck $t/overdeck-panel "$out/"
+              cp $t/liboverdeck_mixer.so "$out/OverdeckMixer.clap"
+              cp $t/liboverdeck_click.so "$out/OverdeckClick.clap"
+              ;;
+            macOS)
+              cp $t/overdeck $t/overdeck-panel "$out/"
+              # A CLAP on macOS is a bundle: Contents/MacOS/<name> + Info.plist.
+              bundle() {   # bundle <dylib> <Name> <bundle id>
+                b="$out/$2.clap"
+                mkdir -p "$b/Contents/MacOS"
+                cp "$1" "$b/Contents/MacOS/$2"
+                cat > "$b/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>$2</string>
+            <key>CFBundleIdentifier</key><string>$3</string>
+            <key>CFBundleName</key><string>$2</string>
+            <key>CFBundlePackageType</key><string>BNDL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          </dict></plist>
+          EOF
+                printf 'BNDL????' > "$b/Contents/PkgInfo"
+                codesign --force --sign - "$b"
+              }
+              bundle $t/liboverdeck_mixer.dylib OverdeckMixer com.audiodestrukt.overdeck-mixer
+              bundle $t/liboverdeck_click.dylib OverdeckClick com.audiodestrukt.overdeck-click
+              codesign --force --sign - "$out/overdeck" "$out/overdeck-panel"
+              ;;
+            Windows)
+              cp $t/overdeck.exe $t/overdeck-panel.exe "$out/"
+              cp $t/overdeck_mixer.dll "$out/OverdeckMixer.clap"
+              cp $t/overdeck_click.dll "$out/OverdeckClick.clap"
+              ;;
+          esac
+          cp README.md CHANGELOG.md "$out/"
+          cp -r demos "$out/demos"
+          # The host finds plugins by path; the demos name target/release/*.so.
+          # Point them at the bundled plugins instead.
+          ext=clap
+          for f in "$out"/demos/*.toml; do
+            sed -i.bak -e "s|target/release/liboverdeck_mixer.so|OverdeckMixer.$ext|" \
+                       -e "s|target/release/liboverdeck_click.so|OverdeckClick.$ext|" "$f" && rm "$f.bak"
+          done
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            7z a "$out.zip" "$out" > /dev/null
+          else
+            zip -qry "$out.zip" "$out"
+          fi
+          ls -la "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overdeck-${{ matrix.name }}
+          path: overdeck-${{ matrix.name }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/*.zip --repo "${{ github.repository }}" --title "Overdeck ${{ github.ref_name }}" --generate-notes --prerelease

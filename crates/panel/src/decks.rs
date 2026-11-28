@@ -9,7 +9,7 @@
 use crate::State;
 use display::{Screen, Touch};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
-use std::os::unix::net::UnixStream;
+use crate::Stream;
 use std::sync::{Arc, Mutex};
 
 const LETTER: [&str; 4] = ["A", "B", "C", "D"];
@@ -75,7 +75,7 @@ impl Decks {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream) {
+    pub fn show(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream) {
         self.refresh(ui.ctx());
         let area = ui.available_rect_before_wrap();
         let (rects, rest) = tiles(self.live.len(), area);
@@ -112,7 +112,7 @@ impl Decks {
 
     // ── The mixer, under the decks ───────────────────────────────────────────
 
-    fn mixer(&mut self, ui: &mut egui::Ui, rects: &[Rect], rest: Rect, state: &Arc<Mutex<State>>, out: &mut UnixStream) {
+    fn mixer(&mut self, ui: &mut egui::Ui, rects: &[Rect], rest: Rect, state: &Arc<Mutex<State>>, out: &mut Stream) {
         if state.lock().unwrap().params.is_empty() {
             ui.painter().text(rest.center(), egui::Align2::CENTER_CENTER, "no mixer", FontId::proportional(13.0), DIM);
             return;

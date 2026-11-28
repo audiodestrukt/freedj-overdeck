@@ -11,7 +11,7 @@ const RATE: f64 = 48_000.0;
 fn root() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..") }
 
 fn click_plugin() -> Option<PathBuf> {
-    let p = root().join("target/release/liboverdeck_click.so");
+    let p = root().join(format!("target/release/{}overdeck_{}{}", std::env::consts::DLL_PREFIX, "click", std::env::consts::DLL_SUFFIX));
     if !p.is_file() { eprintln!("skipped: cargo build --release -p overdeck-click"); return None; }
     Some(p)
 }

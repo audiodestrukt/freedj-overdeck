@@ -55,13 +55,27 @@ pub struct Descriptor {
     pub version: String,
 }
 
+/// The library to open for a `.clap`: on macOS a bundle is a directory, its
+/// library at `Contents/MacOS/<name>` (the executable Info.plist names,
+/// conventionally the bundle's own name); elsewhere the file itself.
+fn library_in(path: &Path) -> PathBuf {
+    if !path.is_dir() { return path.to_owned(); }
+    let macos = path.join("Contents/MacOS");
+    let named = macos.join(path.file_stem().unwrap_or_default());
+    if named.is_file() { return named; }
+    // Otherwise the one file there.
+    std::fs::read_dir(&macos).ok()
+        .and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.is_file())))
+        .unwrap_or(named)
+}
+
 fn cstr(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
 impl Bundle {
     pub fn load(path: &Path) -> Result<Bundle> {
-        let lib = unsafe { libloading::Library::new(path) }.with_context(|| format!("dlopen {}", path.display()))?;
+        let lib = unsafe { libloading::Library::new(library_in(path)) }.with_context(|| format!("dlopen {}", path.display()))?;
         let entry: *const clap_plugin_entry = unsafe {
             *lib.get::<*const clap_plugin_entry>(b"clap_entry\0").context("no clap_entry symbol")?
         };

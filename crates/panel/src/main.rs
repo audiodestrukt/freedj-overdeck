@@ -11,7 +11,11 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+/// The host's panel socket: a Unix socket; on Windows, TCP on localhost.
+#[cfg(unix)]
+pub use std::os::unix::net::UnixStream as Stream;
+#[cfg(windows)]
+pub use std::net::TcpStream as Stream;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -129,7 +133,7 @@ struct Msg {
 
 struct App {
     state: Arc<Mutex<State>>,
-    out: UnixStream,
+    out: Stream,
     placed: bool,
     /// While a control is held, its value is ours, not the host's echo.
     held: Option<u32>,
@@ -143,7 +147,7 @@ fn main() -> eframe::Result<()> {
     let n_decks: usize = flag("--decks").and_then(|v| v.parse().ok()).unwrap_or(4);
     // The decks' own screens (the display contract): a path template, `{n}` the deck's number.
     let screens = flag("--screens");
-    let stream = UnixStream::connect(&path).unwrap_or_else(|e| panic!("connect {path}: {e}"));
+    let stream = Stream::connect(&path).unwrap_or_else(|e| panic!("connect {path}: {e}"));
     let state = Arc::new(Mutex::new(State { connected: true, ..Default::default() }));
     let out = stream.try_clone().expect("clone socket");
     let (title, size) = if aio { ("Overdeck", [1024.0, 600.0]) } else { ("Overdeck Mixer", [640.0, 470.0]) };

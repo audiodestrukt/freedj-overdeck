@@ -47,7 +47,7 @@ fn render(fixture: &str, secs: u32) -> Option<PathBuf> {
     let freedj = root.join("../freedj-3000");
     let a = std::env::var("TRACK_A").map(PathBuf::from).unwrap_or(freedj.join("techno.mp3"));
     let b = std::env::var("TRACK_B").map(PathBuf::from).unwrap_or(freedj.join("amplificate.mp3"));
-    let mixer = root.join("target/release/liboverdeck_mixer.so");
+    let mixer = root.join(format!("target/release/{}overdeck_{}{}", std::env::consts::DLL_PREFIX, "mixer", std::env::consts::DLL_SUFFIX));
     assert!(mixer.is_file(), "build the mixer first: cargo build --release -p overdeck-mixer");
     let tmp = root.join("target/tmp").join(format!("e2e-{fixture}"));
     std::fs::create_dir_all(&tmp).unwrap();

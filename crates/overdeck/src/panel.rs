@@ -27,7 +27,13 @@ use clap_host::Instance;
 use odp::Control;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+// The panel's socket: a Unix socket in the user's runtime dir; on Windows,
+// TCP on localhost (std has no Unix sockets there), its address passed as
+// the "path".
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+#[cfg(windows)]
+use std::net::{TcpListener as Listener, TcpStream as Stream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -73,9 +79,9 @@ pub enum Cmd {
 }
 
 pub struct Panel {
-    listener: UnixListener,
+    listener: Listener,
     pub path: PathBuf,
-    client: Option<(UnixStream, BufReader<UnixStream>)>,
+    client: Option<(Stream, BufReader<Stream>)>,
     last_sent: Instant,
     /// A panel came and went (its window closed).
     pub ended: bool,
@@ -83,10 +89,19 @@ pub struct Panel {
 
 impl Panel {
     pub fn listen() -> std::io::Result<Panel> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let path = dir.join(format!("overdeck-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
+        #[cfg(unix)]
+        let (listener, path) = {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+            let path = dir.join(format!("overdeck-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            (Listener::bind(&path)?, path)
+        };
+        #[cfg(windows)]
+        let (listener, path) = {
+            let l = Listener::bind("127.0.0.1:0")?;
+            let a = l.local_addr()?.to_string();
+            (l, PathBuf::from(a))
+        };
         listener.set_nonblocking(true)?;
         Ok(Panel { listener, path, client: None, last_sent: Instant::now(), ended: false })
     }

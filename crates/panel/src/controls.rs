@@ -8,7 +8,7 @@
 use crate::State;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::io::Write;
-use std::os::unix::net::UnixStream;
+use crate::Stream;
 use std::sync::{Arc, Mutex};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0, 190, 220);
@@ -29,7 +29,7 @@ pub fn has_channel(state: &Arc<Mutex<State>>, ch: &str) -> bool {
 }
 
 impl Controls {
-    fn set(&mut self, state: &Arc<Mutex<State>>, out: &mut UnixStream, id: u32, v: f64) {
+    fn set(&mut self, state: &Arc<Mutex<State>>, out: &mut Stream, id: u32, v: f64) {
         let mut st = state.lock().unwrap();
         let Some(p) = st.params.iter_mut().find(|p| p.id == id) else { return };
         let v = v.clamp(p.min, p.max);
@@ -40,7 +40,7 @@ impl Controls {
 
     /// A knob at `c`, radius `r`, its label and value under it.
     #[allow(clippy::too_many_arguments)]
-    pub fn knob(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream, name: &str, label: &str, c: Pos2, r: f32) {
+    pub fn knob(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream, name: &str, label: &str, c: Pos2, r: f32) {
         let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
         let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0 + 6.0));
         let resp = ui.interact(rect, ui.id().with(name), Sense::click_and_drag());
@@ -66,7 +66,7 @@ impl Controls {
         painter.text(Pos2::new(c.x, c.y + r + 17.0), egui::Align2::CENTER_TOP, &text, FontId::proportional(10.0), if killed { KILL } else { Color32::GRAY });
     }
 
-    pub fn fader(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream, name: &str, rect: Rect, vertical: bool) {
+    pub fn fader(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream, name: &str, rect: Rect, vertical: bool) {
         let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
         let resp = ui.interact(rect, ui.id().with(name), Sense::click_and_drag());
         let to_v = |q: Pos2| -> f64 { if vertical { f64::from(1.0 - (q.y - rect.top()) / rect.height()) } else { f64::from((q.x - rect.left()) / rect.width()) } };
@@ -85,7 +85,7 @@ impl Controls {
     }
 
     /// A choice as a row of keys (the crossfader assign: A | THRU | B).
-    pub fn choice(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream, name: &str, labels: &[&str], rect: Rect) {
+    pub fn choice(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream, name: &str, labels: &[&str], rect: Rect) {
         let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
         let cur = p.value.round() as usize;
         let w = rect.width() / labels.len() as f32;
@@ -103,7 +103,7 @@ impl Controls {
 impl Controls {
     /// An on / off key (CUE): lit while on.  Nothing drawn if the mixer
     /// hasn't the parameter.
-    pub fn toggle(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream, name: &str, label: &str, lit: Color32, rect: Rect) {
+    pub fn toggle(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut Stream, name: &str, label: &str, lit: Color32, rect: Rect) {
         let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
         let on = p.value > 0.5;
         if ui.interact(rect, ui.id().with(name), Sense::click()).clicked() { self.set(state, out, p.id, if on { 0.0 } else { 1.0 }); }
@@ -142,7 +142,7 @@ fn chan_level(state: &Arc<Mutex<State>>, ch: &str) -> (f32, bool) {
 
 /// A channel strip laid out in a row (under a deck's screen): knobs left to
 /// right, the fader at the inner edge, the assign under the knobs.
-pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut UnixStream, ch: &str, col: Rect, fader_right: bool) {
+pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut Stream, ch: &str, col: Rect, fader_right: bool) {
     ui.painter().rect_filled(col, 6.0, PANEL);
     let knobs = ["Trim", "High", "Mid", "Low", "Filter"];
     let fader_w = 54.0;
@@ -167,7 +167,7 @@ pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>
 
 /// A channel strip laid out in a column, as on a club mixer: Trim, High,
 /// Mid, Low and Filter down the top, the assign, then the fader.
-pub fn column_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut UnixStream, ch: &str, color: Color32, col: Rect) {
+pub fn column_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut Stream, ch: &str, color: Color32, col: Rect) {
     let p = ui.painter();
     p.rect_filled(col, 8.0, PANEL);
     p.rect_filled(Rect::from_min_size(col.min + Vec2::new(8.0, 0.0), Vec2::new(col.width() - 16.0, 3.0)), 1.0, color);
@@ -194,7 +194,7 @@ pub fn column_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<Sta
 }
 
 /// The crossfader in the middle of `row`, Master at its right end.
-pub fn master_row(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut UnixStream, row: Rect) {
+pub fn master_row(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut Stream, row: Rect) {
     let xf = Rect::from_center_size(row.center(), Vec2::new(280.0, 32.0));
     ui.painter().text(Pos2::new(xf.left() - 10.0, xf.center().y), egui::Align2::RIGHT_CENTER, "XF", FontId::proportional(12.0), DIM);
     ctl.fader(ui, state, out, "Crossfader", xf, false);

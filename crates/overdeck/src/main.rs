@@ -123,7 +123,9 @@ pub fn deck_screen_size(decks: usize) -> (u32, u32) {
 
 fn make_screens(n: usize) -> Result<Screens> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    // A run that was killed leaves its screens behind: clear any whose Overdeck is gone.
+    // A run that was killed leaves its screens behind: clear any whose Overdeck is gone
+    // (Linux: /proc says which processes live).
+    #[cfg(target_os = "linux")]
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
