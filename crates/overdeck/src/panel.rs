@@ -6,6 +6,8 @@
 //!   `{"kind":"params","params":[{"id":1,"name":"A Low","value":0.81,"text":"+0.0","default":0.81,"min":0,"max":1}]}`  the mixer's, on connect
 //!                                                                    (a choice, like "A Assign", is 0..its last index)
 //!   `{"kind":"values","values":[[1,0.81,"+0.0"], …]}`                                           ~30 times a second
+//!   `{"kind":"meters","chans":[peak,…],"master":[l,r],"phones":[l,r]}`
+//!                                                                    peaks since the last, ~30 times a second
 //!   `{"kind":"decks","decks":[{"title":"…","playing":true,"pitch":"+2.40","elapsed":61.2,"cols":[[l,m,h],…]}]}`
 //!                                                                    ~30 times a second; `cols` = waveform columns since the last
 //!   `{"kind":"library","tracks":[{"path":"…","title":"…"}]}`          on connect
@@ -95,7 +97,7 @@ impl Panel {
     }
 
     /// Accept a panel, take its commands, and send it what's due.  Main thread.
-    pub fn poll(&mut self, mixer: Option<&Instance>, clock: Option<&crate::clock::Shared>, decks: &mut [DeckView], library: &[(String, String)], cmds: &mut Vec<Cmd>) {
+    pub fn poll(&mut self, mixer: Option<&Instance>, clock: Option<&crate::clock::Shared>, levels: Option<&crate::levels::Levels>, decks: &mut [DeckView], library: &[(String, String)], cmds: &mut Vec<Cmd>) {
         if self.client.is_none() {
             if let Ok((s, _)) = self.listener.accept() {
                 let _ = s.set_nonblocking(true);
@@ -157,6 +159,11 @@ impl Panel {
                 self.send(&serde_json::json!({ "kind": "values", "values": values }));
             }
             self.send(&serde_json::json!({ "kind": "decks", "decks": &*decks }));
+            if let Some(l) = levels {
+                let mut r = serde_json::to_value(l.take()).unwrap_or_default();
+                r["kind"] = "meters".into();
+                self.send(&r);
+            }
             if let Some(c) = clock {
                 self.send(&serde_json::json!({ "kind": "clock", "bpm": c.bpm(), "beat": c.beat(), "bar": c.beats_per_bar(), "playing": c.playing(), "peers": c.peers() }));
             }

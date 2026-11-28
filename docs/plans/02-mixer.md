@@ -72,7 +72,7 @@ In order of how fast a DJ would notice it's gone.
 - **Test:** a channel on cue, fader down: it is heard on Phones, silent on
   Master.
 
-### Step 2: meters
+### Step 2: meters (done 2026-11-28: option C, host-side)
 
 - The mixer computes a peak and RMS per channel and for master, each
   block.

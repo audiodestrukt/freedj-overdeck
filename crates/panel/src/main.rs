@@ -68,9 +68,42 @@ pub const WAVE_COLS: usize = 1200;
 #[derive(Deserialize, Clone, Default)]
 pub struct Clock { pub bpm: f64, pub beat: f64, pub bar: u16, pub playing: bool, pub peers: Option<u64> }
 
+/// The meters as shown: each level falls back slowly after a peak, and a
+/// clip lamp holds for a second.
+#[derive(Default, Debug, Clone)]
+pub struct Meters {
+    pub chans: Vec<f32>,
+    pub master: [f32; 2],
+    pub phones: [f32; 2],
+    /// When each channel, then the master, last clipped.
+    pub clipped: Vec<Option<std::time::Instant>>,
+}
+
+#[derive(Deserialize)]
+struct MetersMsg { chans: Vec<f32>, master: [f32; 2], phones: [f32; 2] }
+
+impl Meters {
+    /// Take a reading: peaks rise at once and fall about 20 dB a second.
+    fn take(&mut self, m: MetersMsg) {
+        const FALL: f32 = 0.85;   // per reading (~30 a second)
+        let up = |old: f32, new: f32| new.max(old * FALL);
+        if self.chans.len() != m.chans.len() { self.chans = vec![0.0; m.chans.len()]; }
+        for (o, n) in self.chans.iter_mut().zip(&m.chans) { *o = up(*o, *n); }
+        for k in 0..2 { self.master[k] = up(self.master[k], m.master[k]); self.phones[k] = up(self.phones[k], m.phones[k]); }
+        self.clipped.resize(m.chans.len() + 1, None);
+        let now = std::time::Instant::now();
+        for (k, p) in m.chans.iter().copied().chain([m.master[0].max(m.master[1])]).enumerate() {
+            if p >= 0.999 { self.clipped[k] = Some(now); }
+        }
+    }
+    /// Did channel `k` (the master is `chans.len()`) clip in the last second?
+    pub fn clip(&self, k: usize) -> bool { self.clipped.get(k).copied().flatten().is_some_and(|t| t.elapsed().as_secs_f32() < 1.0) }
+}
+
 #[derive(Default)]
 pub struct State {
     pub clock: Option<Clock>,
+    pub meters: Meters,
     pub params: Vec<Param>,
     connected: bool,
     pub decks: Vec<Deck>,
@@ -127,6 +160,7 @@ fn main() -> eframe::Result<()> {
                         if let Some(p) = s.params.iter_mut().find(|p| p.id == id) { p.value = v; p.text = t; }
                     },
                     "library" => s.library = m.tracks.unwrap_or_default(),
+                    "meters" => if let Ok(r) = serde_json::from_value::<MetersMsg>(serde_json::Value::Object(m.rest.clone())) { s.meters.take(r) },
                     "clock" => s.clock = serde_json::from_value(serde_json::Value::Object(m.rest)).ok(),
                     "decks" => {
                         let ds = m.decks.unwrap_or_default();

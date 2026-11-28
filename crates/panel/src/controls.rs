@@ -114,6 +114,32 @@ impl Controls {
     }
 }
 
+/// A meter: a level (linear peak) on a dB scale, −48 dB at the bottom to
+/// 0 dB at the top; green, amber from −6 dB, red from −1 dB; the cap lit
+/// red while `clip`.
+pub fn meter(ui: &egui::Ui, level: f32, clip: bool, rect: Rect) {
+    let p = ui.painter();
+    p.rect_filled(rect, 2.0, Color32::from_gray(22));
+    let db = 20.0 * level.max(1e-6).log10();
+    let at = |d: f32| ((d + 48.0) / 48.0).clamp(0.0, 1.0);
+    let h = at(db) * rect.height();
+    let seg = |from: f32, to: f32, c: Color32| {
+        let (a, b) = (at(from) * rect.height(), (at(to) * rect.height()).min(h));
+        if b > a { p.rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - b), Pos2::new(rect.right(), rect.bottom() - a)), 1.0, c); }
+    };
+    seg(-48.0, -6.0, Color32::from_rgb(40, 200, 90));
+    seg(-6.0, -1.0, CUE);
+    seg(-1.0, 0.0, KILL);
+    if clip { p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width(), 4.0)), 1.0, KILL); }
+}
+
+/// The meter reading for channel `ch` ("A".."D"): its level and whether it clipped.
+fn chan_level(state: &Arc<Mutex<State>>, ch: &str) -> (f32, bool) {
+    let k = ch.bytes().next().map_or(0, |b| b.saturating_sub(b'A') as usize);
+    let st = state.lock().unwrap();
+    (st.meters.chans.get(k).copied().unwrap_or(0.0), st.meters.clip(k))
+}
+
 /// A channel strip laid out in a row (under a deck's screen): knobs left to
 /// right, the fader at the inner edge, the assign under the knobs.
 pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut UnixStream, ch: &str, col: Rect, fader_right: bool) {
@@ -129,6 +155,9 @@ pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>
     let fx = if fader_right { col.right() - fader_w - 6.0 } else { col.left() + 6.0 };
     let fr = Rect::from_min_max(Pos2::new(fx, col.top() + 10.0), Pos2::new(fx + fader_w, col.bottom() - 10.0));
     ctl.fader(ui, state, out, &format!("{ch} Fader"), fr, true);
+    let (lv, clip) = chan_level(state, ch);
+    let mx = if fader_right { fr.left() - 10.0 } else { fr.right() + 4.0 };
+    meter(ui, lv, clip, Rect::from_min_size(Pos2::new(mx, fr.top()), Vec2::new(6.0, fr.height())));
     let ay = col.bottom() - 30.0;
     ui.painter().text(Pos2::new(kx0, ay + 10.0), egui::Align2::LEFT_CENTER, format!("CH {ch}"), FontId::proportional(13.0), ACCENT);
     let aw = kw * 5.0 - 54.0 - 52.0;
@@ -157,6 +186,8 @@ pub fn column_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<Sta
     ctl.choice(ui, state, out, &format!("{ch} Assign"), &["A", "THRU", "B"], Rect::from_min_size(Pos2::new(col.left() + 10.0, ay), Vec2::new(col.width() - 20.0, 22.0)));
     let fr = Rect::from_min_max(Pos2::new(col.center().x - 24.0, ay + 34.0), Pos2::new(col.center().x + 24.0, col.bottom() - 12.0));
     ctl.fader(ui, state, out, &format!("{ch} Fader"), fr, true);
+    let (lv, clip) = chan_level(state, ch);
+    meter(ui, lv, clip, Rect::from_min_size(Pos2::new(fr.right() + 10.0, fr.top()), Vec2::new(7.0, fr.height())));
     // CUE beside the fader's foot, where a thumb finds it.
     let cw = ((fr.left() - col.left()) - 16.0).clamp(30.0, 52.0);
     ctl.toggle(ui, state, out, &format!("{ch} Cue"), "CUE", CUE, Rect::from_min_size(Pos2::new(fr.left() - cw - 8.0, fr.bottom() - 26.0), Vec2::new(cw, 26.0)));
@@ -169,6 +200,10 @@ pub fn master_row(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State
     ctl.fader(ui, state, out, "Crossfader", xf, false);
     let m = Pos2::new(row.right() - 24.0, row.center().y);
     ui.painter().text(Pos2::new(m.x - 22.0, m.y), egui::Align2::RIGHT_CENTER, "MASTER", FontId::proportional(11.0), DIM);
+    let (ml, mclip) = { let st = state.lock().unwrap(); (st.meters.master, st.meters.clip(st.meters.chans.len())) };
+    for (k, lv) in ml.iter().enumerate() {
+        meter(ui, *lv, mclip, Rect::from_min_size(Pos2::new(m.x - 92.0 + k as f32 * 9.0, row.top() + 6.0), Vec2::new(6.0, row.height() - 12.0)));
+    }
     ctl.knob(ui, state, out, "Master", "", m, 13.0);
     // Headphones at the left end: the cue / master blend and the level.
     if state.lock().unwrap().params.iter().any(|p| p.name == "Phones") {

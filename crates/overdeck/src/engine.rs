@@ -114,6 +114,8 @@ pub struct Engine {
     /// `render` only (it allocates): every event a deck took, and the frame
     /// it took it at, for measuring how long a deck takes to answer.
     pub probe: Option<Vec<(usize, u64, ParamEvent)>>,
+    /// Peaks for the meters (the main thread reads them).
+    levels: std::sync::Arc<crate::levels::Levels>,
 }
 
 /// The main thread's end: push events to a plugin (decks 0.., then the
@@ -161,10 +163,14 @@ impl Engine {
             in_block: Vec::new(),
             frame: 0,
             probe: None,
+            levels: std::sync::Arc::new(crate::levels::Levels::new(n)),
         }, Sender(tx), bands)
     }
 
     pub fn channels(&self) -> usize { self.channels }
+
+    /// The meters, for the main thread.
+    pub fn levels(&self) -> std::sync::Arc<crate::levels::Levels> { std::sync::Arc::clone(&self.levels) }
 
     /// Each deck's input ports and what feeds them (main thread, before the
     /// engine starts).
@@ -283,6 +289,7 @@ impl Engine {
             if let Some(route) = &self.routes[i] { add(out, self.channels, route, l, r); }
             let (m, tx) = &mut self.meters[i];
             m.run(l, r, tx);
+            self.levels.deck(i, l, r);
         }
         if self.mixer.is_some() {
             self.events(self.procs.len());
@@ -300,9 +307,19 @@ impl Engine {
                 r.fill(0.0);
             }
             add(out, self.channels, &m.route, l, r);
-            if let (Some(route), Some((pl, pr))) = (&m.phones, m.proc.output(1)) {
-                add(out, self.channels, route, &pl[..frames], &pr[..frames]);
+            self.levels.master(l, r);
+            if let Some((pl, pr)) = m.proc.output(1) {
+                self.levels.phones(&pl[..frames], &pr[..frames]);
+                if let Some(route) = &m.phones { add(out, self.channels, route, &pl[..frames], &pr[..frames]); }
             }
+        } else if self.channels >= 2 {
+            // No mixer: the device's first pair is the master.
+            for f in 0..frames {
+                let (l, r) = (out[f * self.channels], out[f * self.channels + 1]);
+                self.scratch.0[f] = l;
+                self.scratch.1[f] = r;
+            }
+            self.levels.master(&self.scratch.0[..frames], &self.scratch.1[..frames]);
         }
         self.frame += frames as u64;
     }

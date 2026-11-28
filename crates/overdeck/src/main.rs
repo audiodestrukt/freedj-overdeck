@@ -17,6 +17,7 @@ mod deck;
 mod engine;
 mod input;
 mod panel;
+mod levels;
 mod stats;
 
 use anyhow::{bail, Context, Result};
@@ -97,6 +98,8 @@ struct Host {
     screens: Option<Screens>,
     /// The clock, as the main thread sees it (set when the engine is made).
     clock: Option<Arc<clock::Shared>>,
+    /// The meters (set when the engine is made).
+    levels: Option<Arc<levels::Levels>>,
 }
 
 /// One shared-memory screen per deck, made before the decks start; the
@@ -164,7 +167,7 @@ fn host(cfg: &Config) -> Result<Host> {
         }
         None => None,
     };
-    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens, clock: None })
+    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens, clock: None, levels: None })
 }
 
 impl Host {
@@ -193,6 +196,7 @@ fn engine(cfg: &Config, h: &mut Host) -> (Engine, Sender, Vec<rtrb::Consumer<eng
     h.clock = Some(shared);
     let (mut eng, tx, bands) = Engine::new(clock, procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate);
     eng.set_deck_inputs(input::deck_inputs(cfg, h.decks.iter().map(|d| d.inst.input_ports())));
+    h.levels = Some(eng.levels());
     (eng, tx, bands)
 }
 
@@ -298,7 +302,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         }
         if let Some(p) = &mut panel {
             cmds.clear();
-            p.poll(h.mixer.as_ref(), h.clock.as_deref(), &mut views, &library, &mut cmds);
+            p.poll(h.mixer.as_ref(), h.clock.as_deref(), h.levels.as_deref(), &mut views, &library, &mut cmds);
             // The unit's screen is the app: closing it ends the run.
             if p.ended && h.screen.as_deref() == Some("aio") { log::info!("overdeck: the screen closed; stopping"); break; }
             for c in cmds.drain(..) {

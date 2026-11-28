@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- Meters. The host measures every deck's peak (after its inserts), the
+  master and the phones, so they work with any mixer plugin. The screen
+  shows a bar beside every fader and L/R by the master: green, amber from
+  −6 dB, red from −1 dB, with a clip lamp that holds for a second.
 - Headphone cue. The mixer has a CUE key per channel and a second stereo
   output, Phones. Cue hears a channel before its fader and the crossfader
   (after trim, EQ and filter). Cue Mix blends the cued channels with the
