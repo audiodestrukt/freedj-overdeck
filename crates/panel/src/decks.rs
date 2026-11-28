@@ -85,7 +85,7 @@ impl Decks {
             let l = &mut self.live[i];
             match &l.tex {
                 Some(t) => { p.image(t.id(), *r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE); }
-                None => { p.text(r.center(), egui::Align2::CENTER_CENTER, format!("deck {} starting…", LETTER[i]), FontId::proportional(14.0), DIM); }
+                None => card(p, *r, LETTER[i], i, state),
             }
             p.rect_stroke(*r, 4.0, Stroke::new(1.0, Color32::from_rgb(29, 35, 43)));
             // Touches go to the deck: press, drag, lift (Sense::drag, so a press is sent on the press).
@@ -123,6 +123,45 @@ impl Decks {
             crate::controls::row_strip(ui, &mut self.ctl, state, out, LETTER[i], col, i % 2 == 0);
         }
         crate::controls::master_row(ui, &mut self.ctl, state, out, Rect::from_min_max(Pos2::new(rest.left(), rest.bottom() - xf_h), rest.max));
+    }
+}
+
+/// A deck with no screen of its own (a drum machine, any instrument) gets
+/// a card: its name, where the host's clock is in the bar, and its first
+/// parameters.  A freedj deck shows it only until its screen arrives.
+fn card(p: &egui::Painter, r: Rect, letter: &str, i: usize, state: &Arc<Mutex<State>>) {
+    let st = state.lock().unwrap();
+    let d = st.decks.get(i);
+    let name = d.map(|d| d.plugin.as_str()).filter(|n| !n.is_empty()).unwrap_or("deck");
+    let title = d.map(|d| d.title.as_str()).filter(|t| *t != "(no track)");
+    let s = (r.height() / 300.0).clamp(0.6, 2.0);
+    let at = |x: f32, y: f32| Pos2::new(r.left() + x * r.width(), r.top() + y * r.height());
+    p.text(at(0.05, 0.08), egui::Align2::LEFT_TOP, letter, FontId::proportional(36.0 * s), crate::controls::ACCENT);
+    p.text(at(0.05 + 0.06 * s, 0.10), egui::Align2::LEFT_TOP, name, FontId::proportional(20.0 * s), Color32::WHITE);
+    if let Some(t) = title {
+        p.text(at(0.5, 0.5), egui::Align2::CENTER_CENTER, format!("{t}\nstarting…"), FontId::proportional(14.0 * s), DIM);
+        return;
+    }
+    // Where the clock is: bar.beat, and a dot per beat with the current one lit.
+    if let Some(c) = &st.clock {
+        let bar = u64::from(c.bar.max(1));
+        let beat = c.beat.max(0.0);
+        let (b, k) = ((beat as u64) / bar + 1, (beat as u64) % bar);
+        p.text(at(0.05, 0.30), egui::Align2::LEFT_TOP, format!("{b}.{}", k + 1), FontId::monospace(30.0 * s), Color32::WHITE);
+        p.text(at(0.05, 0.30 + 0.13 * s.min(1.2)), egui::Align2::LEFT_TOP, format!("{:.1} BPM{}", c.bpm, if c.playing { "" } else { "  ·  stopped" }), FontId::proportional(12.0 * s), DIM);
+        for j in 0..bar {
+            let lit = j == k && c.playing;
+            let col = if lit { if j == 0 { crate::controls::CUE } else { crate::controls::ACCENT } } else { Color32::from_gray(45) };
+            p.circle_filled(at(0.55 + 0.4 * (j as f32 + 0.5) / bar as f32, 0.36), 9.0 * s, col);
+        }
+    }
+    // Its parameters, two columns.
+    if let Some(d) = d {
+        for (j, (n, v)) in d.params.iter().enumerate() {
+            let pos = at(0.05 + 0.48 * (j % 2) as f32, 0.62 + 0.085 * (j / 2) as f32);
+            p.text(pos, egui::Align2::LEFT_TOP, n, FontId::proportional(11.0 * s), DIM);
+            p.text(pos + Vec2::new(0.42 * r.width(), 0.0), egui::Align2::RIGHT_TOP, v, FontId::proportional(11.0 * s), Color32::WHITE);
+        }
     }
 }
 

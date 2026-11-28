@@ -35,6 +35,11 @@ use std::time::{Duration, Instant};
 #[derive(Serialize, Clone, Default)]
 pub struct DeckView {
     pub title: String,
+    /// The plugin's name.
+    pub plugin: String,
+    /// Up to eight of its parameters as (name, value text): what a deck
+    /// with no screen of its own shows on its card.
+    pub params: Vec<(String, String)>,
     pub playing: bool,
     pub pitch: String,
     /// Seconds into the track, as the host reckons it (play time × pitch);

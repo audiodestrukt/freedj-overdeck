@@ -34,6 +34,8 @@ fn one() -> f64 { 1.0 }
 #[derive(Default)]
 pub struct Deck {
     pub title: String,
+    pub plugin: String,
+    pub params: Vec<(String, String)>,
     pub playing: bool,
     pub pitch: String,
     pub elapsed: f64,
@@ -56,7 +58,11 @@ pub fn now_s() -> f64 {
 pub const COL_S: f64 = 0.010;
 
 #[derive(Deserialize)]
-struct DeckMsg { title: String, playing: bool, pitch: String, elapsed: f64, cols: Vec<[f32; 3]> }
+struct DeckMsg {
+    title: String, playing: bool, pitch: String, elapsed: f64, cols: Vec<[f32; 3]>,
+    #[serde(default)] plugin: String,
+    #[serde(default)] params: Vec<(String, String)>,
+}
 
 #[derive(Deserialize, Clone)]
 pub struct Track { pub path: String, pub title: String }
@@ -167,6 +173,8 @@ fn main() -> eframe::Result<()> {
                         if s.decks.len() < ds.len() { s.decks.resize_with(ds.len(), Deck::default); }
                         for (d, m) in s.decks.iter_mut().zip(ds) {
                             d.title = m.title;
+                            d.plugin = m.plugin;
+                            d.params = m.params;
                             d.playing = m.playing;
                             d.pitch = m.pitch;
                             d.elapsed = m.elapsed;

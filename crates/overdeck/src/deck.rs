@@ -113,7 +113,8 @@ impl ParamAdapter {
             pitch: ranged("Pitch"), platter: ranged("Platter"), platter_at: 0.0,
         };
         if a.play.is_none() {
-            log::warn!("deck: no Play parameter; params are {:?}", inst.params().iter().map(|p| &p.name).collect::<Vec<_>>());
+            // Not a freedj deck (an instrument, a drum machine): deck keys don't reach it yet (plans/04 step 2).
+            log::info!("deck: {} has no Play parameter, so deck keys don't reach it; its params are {:?}", inst.name(), inst.params().iter().map(|p| &p.name).collect::<Vec<_>>());
         }
         a
     }

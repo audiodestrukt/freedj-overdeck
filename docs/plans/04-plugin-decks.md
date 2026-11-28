@@ -44,7 +44,7 @@ For a plugin deck:
 
 ## The plan
 
-### Step 1: a generic deck card
+### Step 1: a generic deck card (done 2026-11-28, read-only: the parameters show but can't be turned yet)
 
 When a deck has no screen, its tile shows a **card**:
 - the plugin's name;

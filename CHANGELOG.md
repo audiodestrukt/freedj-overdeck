@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- A card for decks with no screen of their own (a drum machine, any
+  instrument): the plugin's name, bar and beat with a dot per beat (the
+  downbeat in amber), the tempo, and its first eight parameters. A freedj
+  deck shows it only until its screen arrives.
 - Meters. The host measures every deck's peak (after its inserts), the
   master and the phones, so they work with any mixer plugin. The screen
   shows a bar beside every fader and L/R by the master: green, amber from

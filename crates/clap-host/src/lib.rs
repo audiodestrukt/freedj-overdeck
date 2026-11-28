@@ -226,6 +226,14 @@ impl Instance {
 
     pub fn params(&self) -> &[Param] { &self.params }
 
+    /// The plugin's name, from its descriptor.
+    pub fn name(&self) -> String {
+        unsafe {
+            let d = (*self.h.plugin).desc;
+            if d.is_null() { String::new() } else { cstr((*d).name) }
+        }
+    }
+
     /// A parameter by its display name (case-insensitive).
     pub fn param(&self, name: &str) -> Option<&Param> {
         self.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))

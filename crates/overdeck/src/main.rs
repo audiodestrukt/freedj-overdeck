@@ -240,6 +240,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
     let library = library(h);
     let mut views: Vec<panel::DeckView> = h.decks.iter().map(|d| panel::DeckView {
         title: d.cfg.track.as_deref().map(track_title).unwrap_or_else(|| "(no track)".into()),
+        plugin: d.inst.name(),
         ..Default::default()
     }).collect();
     let mut last_tick = Instant::now();
@@ -299,6 +300,9 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
             }
             let pct: f64 = v.pitch.trim().trim_end_matches('%').trim().parse().unwrap_or(0.0);
             if v.playing { v.elapsed += dt * (1.0 + pct / 100.0); }
+            // A card's parameters: the plugin's first eight.
+            v.params.clear();
+            v.params.extend(inst.params().iter().take(8).filter_map(|p| Some((p.name.clone(), inst.value_to_text(p.id, inst.get_value(p.id)?)?))));
         }
         if let Some(p) = &mut panel {
             cmds.clear();
