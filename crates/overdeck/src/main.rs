@@ -11,6 +11,7 @@
 //! it polls the surface drivers, maps ODP to each deck, and runs the
 //! plugins' main-thread callbacks.  The audio thread owns the processors.
 
+mod clock;
 mod config;
 mod deck;
 mod engine;
@@ -91,6 +92,8 @@ struct Host {
     screen: Option<String>,
     /// The decks' screens (the display contract), when they draw into the unit's.
     screens: Option<Screens>,
+    /// The clock, as the main thread sees it (set when the engine is made).
+    clock: Option<Arc<clock::Shared>>,
 }
 
 /// One shared-memory screen per deck, made before the decks start; the
@@ -158,7 +161,7 @@ fn host(cfg: &Config) -> Result<Host> {
         }
         None => None,
     };
-    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens })
+    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens, clock: None })
 }
 
 impl Host {
@@ -175,14 +178,16 @@ impl Host {
     }
 }
 
-fn engine(cfg: &Config, h: &Host) -> (Engine, Sender, Vec<rtrb::Consumer<engine::Bands>>) {
+fn engine(cfg: &Config, h: &mut Host) -> (Engine, Sender, Vec<rtrb::Consumer<engine::Bands>>) {
     let procs = h.decks.iter().map(|d| d.inst.processor()).collect();
     let inserts = h.fx.iter().map(|c| c.iter().map(|i| Insert { proc: i.processor(), ports: i.input_ports() }).collect()).collect();
     let routes = h.decks.iter().map(|d| cfg.deck_out(&d.cfg).map(|out| Route { out, gain: d.cfg.gain })).collect();
     let mixer = h.mixer.as_ref().zip(cfg.mixer.as_ref()).map(|(inst, m)| MixerStage {
         proc: inst.processor(), inputs: m.inputs.clone(), ports: inst.input_ports(), route: Route { out: m.out, gain: 1.0 },
     });
-    Engine::new(procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate)
+    let (clock, shared) = clock::Clock::new(&cfg.clock, cfg.sample_rate);
+    h.clock = Some(shared);
+    Engine::new(clock, procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate)
 }
 
 /// One `[[automate]]`, resolved to a plugin and a parameter.
@@ -287,11 +292,12 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         }
         if let Some(p) = &mut panel {
             cmds.clear();
-            p.poll(h.mixer.as_ref(), &mut views, &library, &mut cmds);
+            p.poll(h.mixer.as_ref(), h.clock.as_deref(), &mut views, &library, &mut cmds);
             // The unit's screen is the app: closing it ends the run.
             if p.ended && h.screen.as_deref() == Some("aio") { log::info!("overdeck: the screen closed; stopping"); break; }
             for c in cmds.drain(..) {
                 match c {
+                    panel::Cmd::Tempo(bpm) => if let Some(c) = &h.clock { c.set_tempo(bpm) },
                     panel::Cmd::Set(id, value) => tx.send(decks.len(), clap_host::ParamEvent { frame: 0, id, value }),
                     panel::Cmd::Deck(d, control) => if let Some(deck) = decks.get_mut(d as usize) {
                         log::info!("overdeck: screen: deck {d} {control:?}");
@@ -371,7 +377,7 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let mut h = host(cfg)?;
     let mut autos = automation(cfg, &h)?;
-    let (mut eng, mut tx, mut bands) = engine(cfg, &h);
+    let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let sc = cpal::StreamConfig {
         channels: eng.channels() as u16,
@@ -379,7 +385,12 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
         buffer_size: cpal::BufferSize::Fixed(cfg.block),
     };
     log::info!("overdeck: {} channels at {} Hz, {}-frame blocks on {}", sc.channels, cfg.sample_rate, cfg.block, device.name().unwrap_or_default());
-    let stream = device.build_output_stream(&sc, move |out: &mut [f32], _| eng.render(out), |e| log::error!("audio: {e}"), None)?;
+    let stream = device.build_output_stream(&sc, move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+        // How long until this block is heard: the clock's beat is for then.
+        let ts = info.timestamp();
+        let latency = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
+        eng.render(out, latency)
+    }, |e| log::error!("audio: {e}"), None)?;
     stream.play()?;
     let done = Arc::new(AtomicBool::new(false));
     if let Some(s) = secs {
@@ -395,7 +406,7 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut h = host(cfg)?;
     let mut autos = automation(cfg, &h)?;
-    let (mut eng, mut tx, mut bands) = engine(cfg, &h);
+    let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
     let done = Arc::new(AtomicBool::new(false));
     let (rate, block, n) = (cfg.sample_rate, cfg.block as usize, h.decks.len());
     let total = (secs * f64::from(rate)) as usize;
@@ -413,7 +424,7 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
         let t0 = Instant::now();
         let mut done_frames = 0;
         while done_frames < total {
-            eng.render(&mut buf);
+            eng.render(&mut buf, 0);
             for s in &buf { mix.write_sample(*s)?; }
             for (i, w) in stems.iter_mut().enumerate() {
                 let (l, r) = &eng.last[i];

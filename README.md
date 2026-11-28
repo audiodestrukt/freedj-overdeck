@@ -6,7 +6,7 @@ the hardware (jogs, keys, panels, screens), and talks to the decks in one
 small protocol, ODP. The aim is a Raspberry Pi 5 that is a two- or four-deck
 product depending on its config, and the same decks in a DAW.
 
-See [docs/BOOTH-HOST.md](docs/BOOTH-HOST.md) for what it is for (the booth's host; stems for every deck: the CDJ as a controller for live stems, following for booths we don't control), [docs/ALL-IN-ONE.md](docs/ALL-IN-ONE.md) for packaging it as an all-in-one product (Anima, our own Pi box), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design:
+[docs/plans/](docs/plans/README.md) has every direction written up as a plan (the mixer, the clock, plugin decks, real decks, screens, library and streaming, stems, the host, announcing), with what's built and what's open. See [docs/BOOTH-HOST.md](docs/BOOTH-HOST.md) for what it is for (the booth's host; stems for every deck: the CDJ as a controller for live stems, following for booths we don't control), [docs/ALL-IN-ONE.md](docs/ALL-IN-ONE.md) for packaging it as an all-in-one product (Anima, our own Pi box), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design:
 - why the host owns every bus;
 - ODP and its transports;
 - screens;
@@ -101,6 +101,39 @@ again. See docs/ALL-IN-ONE.md.
 
 In freedj-3000, `make plugin` builds and installs `~/.clap/OpenDeck.clap`.
 
+## The clock and Ableton Link
+
+Overdeck has one clock for the whole box. Every plugin gets it each block
+as its CLAP transport: tempo, beat, bar, and whether it's playing. A drum
+machine, a sequencer or a tempo-synced effect follows it, as it would in
+a DAW.
+
+```toml
+[clock]
+bpm  = 126        # with Link: until a session says otherwise
+bar  = 4          # beats a bar (Link's quantum: bars line up across apps)
+link = true       # join Ableton Link
+start_stop = false
+```
+
+On Ableton Link, the clock gives each block the session's beat at the
+moment the block will be heard, allowing for the output latency. Link
+belongs to the host, not to each deck: that makes one peer per box, so
+decks can't fight over the tempo, and plugins (which can't join Link
+themselves) still follow it. The header of the all-in-one screen shows
+the tempo, with − and + (on Link these move the whole session), the beat
+in the bar, and the Link peers.
+
+`crates/click` (Overdeck Click) is a click on the host's beat, higher on
+each downbeat. It stands in for a drum machine in the demo and the tests.
+
+```sh
+./target/release/overdeck run demos/aio-link.toml --aio   # three decks + the click, on Link; set TRACK_A..C
+```
+
+freedj decks don't follow the clock yet. They keep their own sync on Pro
+DJ Link.
+
 ## Real decks beside plugin decks
 
 A slot can mirror a real player on Pro DJ Link instead of playing:
@@ -127,9 +160,10 @@ mixer, comes next (docs/ARCHITECTURE.md §7).
 | `display` | the display contract: a deck draws its screen into a shared-memory frame the host made, and takes the touches back |
 | `odp` | the Overdeck protocol: controls in, lamps/levels/frames out, a `no_std` wire codec |
 | `surface` | the hardware abstraction: the `Driver` trait; `Script` and `Wire` drivers |
-| `clap-host` | a small CLAP host on `clap-sys`: bundles, instances, params, state, processing |
-| `overdeck` | the host binary: config, decks, mixer stage, automation, the audio engine, `run` / `render` / `list` |
+| `clap-host` | a small CLAP host on `clap-sys`: bundles, instances, params, state, processing, transport |
+| `overdeck` | the host binary: config, decks, mixer stage, inserts, the clock (Ableton Link), automation, the audio engine, `run` / `render` / `list` |
 | `mixer` | the four-channel DJ mixer plugin (CLAP / VST3) |
+| `click` | Overdeck Click: a click on the host's beat (the stand-in drum machine) |
 | `panel` | `overdeck-panel`: the mixer's knobs and faders, live, over the host's panel socket |
 
 ## Tests

@@ -1,0 +1,46 @@
+# Overdeck on Ableton Link: three freedj decks and a drum-machine stand-in
+# (Overdeck Click, a click on the host's beat) through the mixer.
+#   cargo build --release            # builds the click and the mixer too
+#   overdeck run demos/aio-link.toml --aio
+# Set TRACK_A..TRACK_C first.  Open Ableton Live (or any Link app) on the
+# same network: the header shows LINK 1, and the click follows Live's
+# tempo and bar; − / + in the header move the whole session's tempo.
+sample_rate = 48000
+block = 512
+
+[clock]
+bpm  = 126           # until a Link session says otherwise
+bar  = 4             # bars line up with the other apps
+link = true
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_B"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_C"
+
+# Deck D isn't a deck: any plugin that follows the host's transport (a drum
+# machine, a sequencer) plays in time with the clock.
+[[deck]]
+plugin = "target/release/liboverdeck_click.so"
+
+[mixer]
+plugin = "target/release/liboverdeck_mixer.so"
+inputs = [0, 1, 2, 3]
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "D Fader"
+value = 0.6
+
+[[step]]
+at = 1.0
+deck = 0
+play = true

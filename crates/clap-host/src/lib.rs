@@ -8,6 +8,9 @@
 //!   [`Instance::idle`] to run the plugin's main-thread callbacks.
 //! - [`Instance::processor`] hands out the audio-thread half, which starts
 //!   processing on its first [`Processor::process`] and stops when dropped.
+//!   [`Processor::set_transport`] gives it the host's clock (tempo, beat,
+//!   bar, playing) for the blocks that follow: what a drum machine or a
+//!   tempo-synced effect follows.
 //!
 //! Threads follow CLAP's rules: the host answers `clap.thread-check` with
 //! the thread that made the instance as main, any other as audio.
@@ -19,6 +22,7 @@ use clap_sys::{
     events::*,
     ext::{audio_ports::*, params::*, state::*, thread_check::*},
     factory::plugin_factory::*,
+    fixedpoint::CLAP_BEATTIME_FACTOR,
     host::clap_host,
     plugin::clap_plugin,
     process::*,
@@ -306,7 +310,7 @@ impl Instance {
 
     /// The audio-thread half.  Only one at a time.
     pub fn processor(&self) -> Processor {
-        Processor { h: Arc::clone(&self.h), started: false, steady: 0, events: Vec::new(), outs: [Vec::new(), Vec::new()] }
+        Processor { h: Arc::clone(&self.h), started: false, steady: 0, events: Vec::new(), outs: [Vec::new(), Vec::new()], transport: None }
     }
 }
 
@@ -323,6 +327,23 @@ impl Drop for Instance {
     }
 }
 
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn the_transport_says_where_the_bar_is() {
+        let t = Transport { tempo: 124.0, beat: 9.5, beats_per_bar: 4, playing: true }.to_clap();
+        assert_eq!(t.bar_number, 2);
+        assert_eq!(t.bar_start, 8 * CLAP_BEATTIME_FACTOR);
+        assert_eq!(t.song_pos_beats, 19 * CLAP_BEATTIME_FACTOR / 2);
+        assert!(t.flags & CLAP_TRANSPORT_IS_PLAYING != 0);
+        let before = Transport { tempo: 120.0, beat: -0.5, beats_per_bar: 4, playing: false }.to_clap();
+        assert_eq!(before.bar_number, -1);
+        assert_eq!(before.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
+    }
+}
+
 // ── the audio-thread half ────────────────────────────────────────────────
 
 /// The most stereo input ports a plugin gets.
@@ -336,12 +357,45 @@ pub struct ParamEvent {
     pub value: f64,
 }
 
+/// The host's clock at the first frame of a block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    pub tempo: f64,
+    /// Beats since the timeline's start (quarter notes); may be negative.
+    pub beat: f64,
+    /// Beats in a bar (the time signature's numerator, over 4).
+    pub beats_per_bar: u16,
+    pub playing: bool,
+}
+
+impl Transport {
+    fn to_clap(self) -> clap_event_transport {
+        let bpb = f64::from(self.beats_per_bar.max(1));
+        let bar = (self.beat / bpb).floor();
+        let bt = |b: f64| (b * CLAP_BEATTIME_FACTOR as f64).round() as i64;
+        clap_event_transport {
+            header: clap_event_header { size: std::mem::size_of::<clap_event_transport>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_TRANSPORT, flags: 0 },
+            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | if self.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 },
+            song_pos_beats: bt(self.beat),
+            song_pos_seconds: 0,
+            tempo: self.tempo,
+            tempo_inc: 0.0,
+            loop_start_beats: 0, loop_end_beats: 0, loop_start_seconds: 0, loop_end_seconds: 0,
+            bar_start: bt(bar * bpb),
+            bar_number: bar as i32,
+            tsig_num: self.beats_per_bar.max(1),
+            tsig_denom: 4,
+        }
+    }
+}
+
 pub struct Processor {
     h: Arc<Handle>,
     started: bool,
     steady: i64,
     events: Vec<clap_event_param_value>,
     outs: [Vec<f32>; 2],
+    transport: Option<clap_event_transport>,
 }
 
 unsafe impl Send for Processor {}
@@ -354,6 +408,9 @@ unsafe extern "C" fn ev_get(l: *const clap_input_events, i: u32) -> *const clap_
 unsafe extern "C" fn ev_push(_: *const clap_output_events, _: *const clap_event_header) -> bool { true }
 
 impl Processor {
+    /// The host's clock for the next blocks (None: the plugin gets no transport).
+    pub fn set_transport(&mut self, t: Option<Transport>) { self.transport = t.map(Transport::to_clap); }
+
     /// Process one block into `left` / `right` (same length), with `events`
     /// (sorted by frame).  Starts processing on the first call.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32], events: &[ParamEvent]) -> Result<()> {
@@ -408,7 +465,7 @@ impl Processor {
         let p = clap_process {
             steady_time: self.steady,
             frames_count: frames as u32,
-            transport: ptr::null(),
+            transport: self.transport.as_ref().map_or(ptr::null(), |t| t as *const clap_event_transport),
             audio_inputs: if in_bufs.is_empty() { ptr::null() } else { in_bufs.as_ptr() }, audio_outputs: &mut out,
             audio_inputs_count: in_bufs.len() as u32, audio_outputs_count: 1,
             in_events: &ins, out_events: &outs,

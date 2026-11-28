@@ -57,6 +57,9 @@ pub struct Config {
     pub steps: Vec<Step>,
     /// A mixer plugin the decks feed (none: each deck goes to its own `out`).
     pub mixer: Option<MixerCfg>,
+    /// The host's clock (tempo, Ableton Link): every plugin's transport.
+    #[serde(default)]
+    pub clock: crate::clock::ClockCfg,
     /// Scripted moves of any plugin's parameter (the mixer's, mostly).
     #[serde(rename = "automate", default)]
     pub automation: Vec<Automate>,

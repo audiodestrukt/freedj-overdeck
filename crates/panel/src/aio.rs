@@ -83,6 +83,7 @@ impl Screen {
                         if ui.add(b).clicked() { self.tab = t; }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.clock(ui);
                         let st = self.state.lock().unwrap();
                         let playing = st.decks.iter().filter(|d| d.playing).count();
                         ui.label(RichText::new(format!("{} DECKS · {playing} PLAYING", self.n)).size(13.0).color(DIM));
@@ -98,6 +99,31 @@ impl Screen {
                     });
                 });
             });
+    }
+
+    /// The clock, right to left: Ableton Link and its peers, the beat in
+    /// the bar, the tempo with − / + (on Link, the whole session's).
+    fn clock(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.state.lock().unwrap().clock.clone() else { return };
+        let link = match c.peers {
+            Some(n) => (format!("LINK {n}"), if n > 0 { GO } else { DIM }),
+            None => ("INTERNAL".into(), DIM),
+        };
+        ui.label(RichText::new(link.0).size(12.0).strong().color(link.1)).on_hover_text("Ableton Link: other apps in the session");
+        // The beat in the bar: a dot each, the current one lit.
+        let bar = c.bar.max(1) as usize;
+        let (r, _) = ui.allocate_exact_size(Vec2::new(bar as f32 * 11.0, 14.0), Sense::hover());
+        let here = c.beat.floor().rem_euclid(bar as f64) as usize;
+        for k in 0..bar {
+            let lit = c.playing && k == here;
+            let col = if !lit { Color32::from_gray(45) } else if k == 0 { CUE } else { Color32::from_gray(230) };
+            ui.painter().circle_filled(Pos2::new(r.left() + 5.0 + k as f32 * 11.0, r.center().y), 3.5, col);
+        }
+        let key = |t: &str| egui::Button::new(RichText::new(t).size(14.0).strong().color(DIM)).fill(BAR).stroke(Stroke::new(1.0, LINE)).min_size(Vec2::new(24.0, 24.0));
+        if ui.add(key("+")).clicked() { self.send(serde_json::json!({ "tempo": (c.bpm * 10.0).round() / 10.0 + 0.5 })); }
+        ui.label(RichText::new(format!("{:.1}", c.bpm)).size(18.0).strong().color(Color32::WHITE)).on_hover_text("BPM");
+        if ui.add(key("−")).clicked() { self.send(serde_json::json!({ "tempo": (c.bpm * 10.0).round() / 10.0 - 0.5 })); }
+        ui.add_space(10.0);
     }
 
     fn perform(&mut self, ui: &mut egui::Ui) {

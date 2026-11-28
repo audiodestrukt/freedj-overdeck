@@ -66,6 +66,8 @@ impl BandMeter {
 }
 
 pub struct Engine {
+    /// The host's clock: every plugin's transport, each block.
+    clock: crate::clock::Clock,
     procs: Vec<Processor>,
     /// Each deck's inserts, and the event ring of each.
     inserts: Vec<Vec<(Insert, usize)>>,
@@ -104,7 +106,7 @@ pub fn ring_of_insert(counts: &[usize], has_mixer: bool, d: usize, k: usize) -> 
 
 impl Engine {
     /// The engine, the main thread's sender, and each deck's band columns.
-    pub fn new(procs: Vec<Processor>, inserts: Vec<Vec<Insert>>, routes: Vec<Option<Route>>, mixer: Option<MixerStage>, channels: usize, max_block: usize, rate: u32) -> (Engine, Sender, Vec<rtrb::Consumer<Bands>>) {
+    pub fn new(clock: crate::clock::Clock, procs: Vec<Processor>, inserts: Vec<Vec<Insert>>, routes: Vec<Option<Route>>, mixer: Option<MixerStage>, channels: usize, max_block: usize, rate: u32) -> (Engine, Sender, Vec<rtrb::Consumer<Bands>>) {
         let n = procs.len();
         let counts: Vec<usize> = inserts.iter().map(Vec::len).collect();
         let has_mixer = mixer.is_some();
@@ -118,7 +120,7 @@ impl Engine {
         let rings = n + usize::from(has_mixer) + counts.iter().sum::<usize>();
         let (tx, rx): (Vec<_>, Vec<_>) = (0..rings).map(|_| rtrb::RingBuffer::new(1024)).unzip();
         (Engine {
-            procs, inserts, meters, routes, mixer, rx, channels,
+            clock, procs, inserts, meters, routes, mixer, rx, channels,
             silence: vec![0.0; max_block],
             scratch: (vec![0.0; max_block], vec![0.0; max_block]),
             ev: Vec::with_capacity(256),
@@ -134,10 +136,15 @@ impl Engine {
         while let Ok(e) = self.rx[ring].pop() { self.ev.push(e); }
     }
 
-    /// Fill `out` (interleaved, `channels` wide) with one block.
-    pub fn render(&mut self, out: &mut [f32]) {
+    /// Fill `out` (interleaved, `channels` wide) with one block, heard
+    /// `latency_us` from now (the clock's beat is the beat when it's heard).
+    pub fn render(&mut self, out: &mut [f32], latency_us: i64) {
         out.fill(0.0);
         let frames = out.len() / self.channels;
+        let t = Some(self.clock.tick(frames, latency_us));
+        for p in self.procs.iter_mut().chain(self.inserts.iter_mut().flatten().map(|(i, _)| &mut i.proc)).chain(self.mixer.iter_mut().map(|m| &mut m.proc)) {
+            p.set_transport(t);
+        }
         for (l, r) in self.last.iter_mut().chain([&mut self.mix, &mut self.scratch]) {
             if l.len() < frames { l.resize(frames, 0.0); r.resize(frames, 0.0); }   // a device breaking its block size: once
         }

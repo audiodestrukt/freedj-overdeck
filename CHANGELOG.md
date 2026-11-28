@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- The host's clock (`[clock]`). Every plugin gets a CLAP transport each
+  block: tempo, beat, bar and play state. Before this it got none, so a
+  drum machine or a synced effect had no tempo to follow. The clock runs
+  free at a BPM, or joins Ableton Link (`link = true`): one peer per box,
+  giving each block the session's beat at the moment it's heard (host time
+  filtered against the sample clock, plus the device's output latency).
+  `start_stop = true` follows Link's start and stop.
+- Overdeck Click (`crates/click`, CLAP / VST3): a click on the host's
+  beat, higher on each downbeat. It stands in for a drum machine.
+- The all-in-one header shows the clock: the tempo with − / + (on Link,
+  the session's tempo), the beat in the bar, and the Link peers. The panel
+  protocol carries `clock` and `tempo`.
+- `demos/aio-link.toml`: three decks and the click on Link, through the
+  mixer.
+- End-to-end tests (`tests/clock.rs`):
+  - free-running at 126 BPM, the click lands within a sample of every
+    beat, with the accent on each bar;
+  - a second Overdeck set to 100 BPM joins the first one's Link session
+    and clicks at 126.00.
 - The mixer has four channels (decks A–D on a main and three aux
   inputs). Each channel has a one-knob Filter (a state-variable low-pass
   to the left, high-pass to the right, dry at the centre) and a crossfader

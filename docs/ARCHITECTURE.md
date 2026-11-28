@@ -239,6 +239,15 @@ with every other bus (§1), the end state is one Link node per box: a
 player number per slot, one media server, one status feed that plugin and
 mirror decks both read. A mirror only listens, so it doesn't wait for this.
 
+**One clock per box.** Ableton Link already works this way. The host owns
+the clock (`crates/overdeck/src/clock.rs`) and gives every plugin a CLAP
+transport each block. The clock runs free, or on Ableton Link: one peer,
+asked for the beat at the moment each block is heard. Pro DJ Link becomes
+another source of the same clock (a CDJ as tempo master, beat packets
+smoothed into it), and later an output (Overdeck announcing its clock as a
+player). A freedj deck then follows the host's transport when hosted
+(in Overdeck or a DAW) and runs its own Ableton Link only standalone.
+
 ## 8. What runs today
 
 - `overdeck render`/`run` loads freedj-3000's CLAP, runs N decks, each

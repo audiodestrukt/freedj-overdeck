@@ -64,8 +64,13 @@ pub struct Track { pub path: String, pub title: String }
 /// How many waveform columns a deck keeps (10 ms each).
 pub const WAVE_COLS: usize = 1200;
 
+/// The host's clock, as it last said.
+#[derive(Deserialize, Clone, Default)]
+pub struct Clock { pub bpm: f64, pub beat: f64, pub bar: u16, pub playing: bool, pub peers: Option<u64> }
+
 #[derive(Default)]
 pub struct State {
+    pub clock: Option<Clock>,
     pub params: Vec<Param>,
     connected: bool,
     pub decks: Vec<Deck>,
@@ -79,6 +84,8 @@ struct Msg {
     values: Option<Vec<(u32, f64, String)>>,
     decks: Option<Vec<DeckMsg>>,
     tracks: Option<Vec<Track>>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 struct App {
@@ -120,6 +127,7 @@ fn main() -> eframe::Result<()> {
                         if let Some(p) = s.params.iter_mut().find(|p| p.id == id) { p.value = v; p.text = t; }
                     },
                     "library" => s.library = m.tracks.unwrap_or_default(),
+                    "clock" => s.clock = serde_json::from_value(serde_json::Value::Object(m.rest)).ok(),
                     "decks" => {
                         let ds = m.decks.unwrap_or_default();
                         if s.decks.len() < ds.len() { s.decks.resize_with(ds.len(), Deck::default); }

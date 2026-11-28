@@ -9,10 +9,13 @@
 //!   `{"kind":"decks","decks":[{"title":"…","playing":true,"pitch":"+2.40","elapsed":61.2,"cols":[[l,m,h],…]}]}`
 //!                                                                    ~30 times a second; `cols` = waveform columns since the last
 //!   `{"kind":"library","tracks":[{"path":"…","title":"…"}]}`          on connect
+//!   `{"kind":"clock","bpm":126.0,"beat":37.2,"bar":4,"playing":true,"peers":1}`
+//!                                                                    ~30 times a second; `peers` null off Ableton Link
 //! panel → host
 //!   `{"set":{"id":1,"value":0.5}}`               a mixer parameter (CLAP value)
 //!   `{"deck":{"deck":0,"play":true}}`            a deck control: play / cue / touch (bool), pitch (%), jog (ticks)
 //!   `{"load":{"deck":0,"path":"/music/a.mp3"}}`  load a track onto a deck
+//!   `{"tempo":127.0}`                            the clock's tempo (on Link, the session's)
 //!
 //! A panel is a control surface like any other; it doesn't have to be on
 //! this machine's screen (the socket could as well be TCP, for a tablet).
@@ -52,13 +55,14 @@ struct DeckMsg { deck: u8, play: Option<bool>, cue: Option<bool>, touch: Option<
 struct Load { deck: u8, path: String }
 
 #[derive(Deserialize)]
-struct FromPanel { set: Option<Set>, deck: Option<DeckMsg>, load: Option<Load> }
+struct FromPanel { set: Option<Set>, deck: Option<DeckMsg>, load: Option<Load>, tempo: Option<f64> }
 
 /// What a panel asked for.
 pub enum Cmd {
     Set(u32, f64),
     Deck(u8, Control),
     Load(u8, PathBuf),
+    Tempo(f64),
 }
 
 pub struct Panel {
@@ -91,7 +95,7 @@ impl Panel {
     }
 
     /// Accept a panel, take its commands, and send it what's due.  Main thread.
-    pub fn poll(&mut self, mixer: Option<&Instance>, decks: &mut [DeckView], library: &[(String, String)], cmds: &mut Vec<Cmd>) {
+    pub fn poll(&mut self, mixer: Option<&Instance>, clock: Option<&crate::clock::Shared>, decks: &mut [DeckView], library: &[(String, String)], cmds: &mut Vec<Cmd>) {
         if self.client.is_none() {
             if let Ok((s, _)) = self.listener.accept() {
                 let _ = s.set_nonblocking(true);
@@ -120,6 +124,7 @@ impl Panel {
                     Ok(_) => if let Ok(m) = serde_json::from_str::<FromPanel>(&line) {
                         if let Some(s) = m.set { cmds.push(Cmd::Set(s.id, s.value)); }
                         if let Some(l) = m.load { cmds.push(Cmd::Load(l.deck, PathBuf::from(l.path))); }
+                        if let Some(t) = m.tempo { cmds.push(Cmd::Tempo(t)); }
                         if let Some(d) = m.deck {
                             let c = match (d.play, d.cue, d.touch, d.pitch, d.jog) {
                                 (Some(b), ..) => Some(Control::Play(b)),
@@ -152,6 +157,9 @@ impl Panel {
                 self.send(&serde_json::json!({ "kind": "values", "values": values }));
             }
             self.send(&serde_json::json!({ "kind": "decks", "decks": &*decks }));
+            if let Some(c) = clock {
+                self.send(&serde_json::json!({ "kind": "clock", "bpm": c.bpm(), "beat": c.beat(), "bar": c.beats_per_bar(), "playing": c.playing(), "peers": c.peers() }));
+            }
             for d in decks.iter_mut() { d.cols.clear(); }
         }
     }
