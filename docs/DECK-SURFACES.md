@@ -89,12 +89,21 @@ they all reach the slot.
 ## Latency (from the bench, plans/11 test 1)
 
 Overdeck's callback is not the limit (4 decks + mixer: 3 % p50, 14 % p99
-of a 256-frame block). freedj's plugin is: it plays from its own ring
-(8192 samples ≈ 85 ms, kept about 3/4 full) and scrubs 50 ms ahead, so
-hand to ear on a jog or a timecode record is 50–64 ms whatever the host's
-block. Scratching wants about 10 ms: shrink the ring when hosted, or run
-the processor in the host's callback (`AudioOut::runs_processor`). That
-is the next DVS step, before a CDJ-1000 feels right.
+of a 256-frame block). Where freedj adds latency depends on the path:
+
+- **DVS: not the ring.** While the record drives, the output callback
+  reads the track itself at the record's speed (`DvsRender::fill`, in the
+  app and the plugin alike) and the ring is flushed. Hand to ear is about
+  one input block + the decoder's 10 ms speed update + one output block:
+  roughly 15–25 ms at 256 frames. Not yet measured end to end.
+- **The jog: the ring.** A paused vinyl scrub stays 50 ms ahead
+  (`SCRUB_AHEAD_S`, sized for PipeWire's ~1024-frame pulls). A bend while
+  playing goes through the stretcher and the ring (8192 samples, about 3/4
+  full: ~64 ms plus the stretcher's own latency).
+- **Fix for the jog:** drive the jog the way DVS drives the record, by
+  setting a speed that the callback reads at (`Drive`), not by rendering
+  ahead into the ring. The ring then only matters for normal play, where
+  latency is invisible (PLAY and CUE already flush it).
 
 ## Open questions
 
