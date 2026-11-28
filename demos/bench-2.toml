@@ -1,0 +1,40 @@
+# The latency bench (docs/plans/11-real-deck-tests.md, test 1): 2 freedj decks
+# playing through the mixer, with key lock on (freedj's default).  Set the
+# TRACK_ names first, then sweep the block size:
+#   for b in 512 256 128 64; do overdeck run demos/bench-2.toml --aio --block $b --seconds 600; done
+# Each run ends with "audio: CLEAN at N frames" or "NOT CLEAN", and logs the
+# callback times every 10 s.
+sample_rate = 48000
+block = 512
+
+[mixer]
+plugin = "target/release/liboverdeck_mixer.so"
+inputs = [0, 1]
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_B"
+
+[[step]]
+at = 0.5
+deck = 0
+pitch = 3.0          # off zero, so key lock works (the worst case)
+
+[[step]]
+at = 1.0
+deck = 0
+play = true
+
+[[step]]
+at = 0.5
+deck = 1
+pitch = 3.0          # off zero, so key lock works (the worst case)
+
+[[step]]
+at = 1.0
+deck = 1
+play = true

@@ -5,6 +5,11 @@ the same screen and, if their audio comes in, hear them on the same mixer.
 ARCHITECTURE §7 has the design, and BOOTH-HOST §2–3 has stems and the
 follow test. This plan is the order of work.
 
+> **Waiting on [11-real-deck-tests.md](11-real-deck-tests.md).** Not every
+> way in below will be built. Three tests decide which perform well enough
+> to keep (the guess: control mode for your own rig, the mirror screen-only
+> for booths), and this plan gets rewritten around them.
+
 ## Where it stands
 
 - **`follow = N`** (17514c0): a slot is a freedj deck in FOLLOW mode. It

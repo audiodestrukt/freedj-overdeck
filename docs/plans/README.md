@@ -34,6 +34,7 @@ the requirement every plan below is checked against.
 | 03 | [Clock and sync](03-clock-and-sync.md) | How everything in the box (and on the network) keeps time | host clock + Ableton Link: built, uncommitted |
 | 04 | [Plugin decks](04-plugin-decks.md) | What a deck is when it isn't freedj: drum machines, samplers, synths | any CLAP instrument loads; controls don't reach it |
 | 05 | [Real decks](05-real-decks.md) | CDJs and XDJs beside plugin decks, mirrored, on the same mixer | `follow = N` built; audio inputs not |
+| 11 | [Real-deck tests](11-real-deck-tests.md) | Which ways in for real decks perform well enough to build; decides 05 | not run |
 | 06 | [Screens](06-screens.md) | Seeing several decks at once, and what "one screen" looks like | all-in-one screen built (DECKS, MIXER, PERFORM, BROWSE) |
 | 07 | [Library and streaming](07-library-and-streaming.md) | Whose library a DJ brings, and whether streaming can be in it | freedj reads rekordbox sticks; Overdeck has a file BROWSE |
 | 08 | [Stems](08-stems.md) | Stem splitting on plugin decks, mixer-level stems, stems for real decks | freedj splits and plays stems; Overdeck passes them through |

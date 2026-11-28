@@ -1,7 +1,7 @@
 //! overdeck: a plugin host for decks.
 //!
 //!   overdeck list   <bundle.clap>                 what a bundle offers, and its parameters
-//!   overdeck run    <overdeck.toml> [--seconds N] [--aio]  decks to the sound card
+//!   overdeck run    <overdeck.toml> [--seconds N] [--aio] [--block N]  decks to the sound card
 //!                                                 (--aio: an all-in-one unit's screen)
 //!   overdeck render <overdeck.toml> --seconds N --out DIR
 //!                                                 decks to WAV (mix + one stem a deck),
@@ -17,6 +17,7 @@ mod deck;
 mod engine;
 mod input;
 mod panel;
+mod stats;
 
 use anyhow::{bail, Context, Result};
 use config::{Config, Target};
@@ -39,6 +40,7 @@ fn main() -> Result<()> {
             let mut cfg = Config::load(Path::new(args.get(2).context("run <overdeck.toml>")?))?;
             if args.iter().any(|a| a == "--aio") { cfg.panel = true; cfg.screen = Some("aio".into()); cfg.display = true; }
             if args.iter().any(|a| a == "--windows") { cfg.display = false; }
+            if let Some(b) = flag("--block") { cfg.block = b.parse().context("--block N: frames a block")?; }
             run(&cfg, secs)
         }
         Some("render") => {
@@ -389,13 +391,30 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
         buffer_size: cpal::BufferSize::Fixed(cfg.block),
     };
     log::info!("overdeck: {} channels at {} Hz, {}-frame blocks on {}", sc.channels, cfg.sample_rate, cfg.block, device.name().unwrap_or_default());
+    let stats = Arc::new(stats::Stats::new(cfg.block, cfg.sample_rate));
+    let (st, st_err) = (Arc::clone(&stats), Arc::clone(&stats));
+    let mut timer = stats::Stats::timer();
     let stream = device.build_output_stream(&sc, move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
         // How long until this block is heard: the clock's beat is for then.
         let ts = info.timestamp();
         let latency = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
-        eng.render(out, latency)
-    }, |e| log::error!("audio: {e}"), None)?;
+        let t0 = st.begin(&mut timer, latency);
+        eng.render(out, latency);
+        st.end(t0);
+    }, move |e| { st_err.error(); log::error!("audio: {e}") }, None)?;
     stream.play()?;
+    // The latency bench (docs/plans/11-real-deck-tests.md): every 10 s, and at the end.
+    let reporting = Arc::new(AtomicBool::new(true));
+    let reporter = {
+        let (s, on) = (Arc::clone(&stats), Arc::clone(&reporting));
+        std::thread::spawn(move || {
+            let mut next = Instant::now() + Duration::from_secs(10);
+            while on.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(100));
+                if Instant::now() >= next { log::info!("audio: {}", s.read()); next += Duration::from_secs(10); }
+            }
+        })
+    };
     let done = Arc::new(AtomicBool::new(false));
     if let Some(s) = secs {
         let d = Arc::clone(&done);
@@ -403,6 +422,10 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     }
     main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &done);
     drop(stream);   // the processors go with the stream, before the instances
+    reporting.store(false, Ordering::Release);
+    let _ = reporter.join();
+    let r = stats.read();
+    log::info!("audio: {} at {} frames: {r}", if r.clean() { "CLEAN" } else { "NOT CLEAN" }, cfg.block);
     Ok(())
 }
 
