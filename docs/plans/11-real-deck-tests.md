@@ -309,6 +309,7 @@ the speed straight into the audio path.
 | 1 desktop | 2026-11-28 | PipeWire ALSA, 40 s | host clean at 256 with 4 decks | open: needs `hw:` |
 | 1 step 1 (deck answer) | 2026-11-28 | render, click train | start/stop/scrub 7–20 ms; a pitch move while playing 90–140 ms (the ring) | freedj's ring must shrink for nudge, scratch and DVS |
 | 1 step 1, after freedj c7d1fc5 | 2026-11-28 | same | pitch move 66–101 ms | better; the event path (≤16 ms) and the stretcher are next |
+| 1 step 1, after freedj 6d3d536 | 2026-11-28 | same | pitch move 55–83 ms; PLAY 5–11, pause 0–5, paused jog 8–12 | events now wake the deck loop; left: ~20–29 ms of ring and the stretcher's own delay |
 | 1 Pi 5 | | | | |
 | 2 | | | | |
 | 3 switch | | | | |
