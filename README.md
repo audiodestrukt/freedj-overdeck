@@ -42,8 +42,12 @@ deck; mixing is the host's job. It has:
   crossovers at 300 Hz and 3 kHz; 0 dB at 12 o'clock, full left is a
   kill), a one-knob Filter (low-pass to the left, high-pass to the right,
   dry at the centre), a Fader, and crossfader assign (A / THRU / B; A and
-  B start on their sides, C and D through);
-- then a constant-power Crossfader and Master.
+  B start on their sides, C and D through), and CUE;
+- then a constant-power Crossfader and Master;
+- headphones on a second stereo output: CUE hears a channel before its
+  fader, Cue Mix blends cue and master, Phones is the level. Route it
+  with `[mixer] phones = [2, 3]` (a 4-out interface: master on 1–2,
+  phones on 3–4).
 
 Its DSP has unit tests: flat to 0.1 dB with the EQ flat, kills over 40 dB,
 the filter dry at the centre, stable under hard sweeps.

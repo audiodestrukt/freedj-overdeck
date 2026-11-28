@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0, 190, 220);
 pub const KILL: Color32 = Color32::from_rgb(230, 60, 50);
+/// CUE lit: amber, as on a club mixer.
+pub const CUE: Color32 = Color32::from_rgb(245, 170, 30);
 const DIM: Color32 = Color32::from_rgb(159, 179, 200);
 const PANEL: Color32 = Color32::from_rgb(17, 21, 26);
 
@@ -98,6 +100,20 @@ impl Controls {
     }
 }
 
+impl Controls {
+    /// An on / off key (CUE): lit while on.  Nothing drawn if the mixer
+    /// hasn't the parameter.
+    pub fn toggle(&mut self, ui: &mut egui::Ui, state: &Arc<Mutex<State>>, out: &mut UnixStream, name: &str, label: &str, lit: Color32, rect: Rect) {
+        let Some(p) = state.lock().unwrap().params.iter().find(|p| p.name == name).cloned() else { return };
+        let on = p.value > 0.5;
+        if ui.interact(rect, ui.id().with(name), Sense::click()).clicked() { self.set(state, out, p.id, if on { 0.0 } else { 1.0 }); }
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, if on { lit } else { Color32::from_gray(30) });
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, if on { lit } else { Color32::from_gray(60) }));
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { Color32::BLACK } else { lit });
+    }
+}
+
 /// A channel strip laid out in a row (under a deck's screen): knobs left to
 /// right, the fader at the inner edge, the assign under the knobs.
 pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>>, out: &mut UnixStream, ch: &str, col: Rect, fader_right: bool) {
@@ -115,7 +131,9 @@ pub fn row_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State>
     ctl.fader(ui, state, out, &format!("{ch} Fader"), fr, true);
     let ay = col.bottom() - 30.0;
     ui.painter().text(Pos2::new(kx0, ay + 10.0), egui::Align2::LEFT_CENTER, format!("CH {ch}"), FontId::proportional(13.0), ACCENT);
-    ctl.choice(ui, state, out, &format!("{ch} Assign"), &["A", "THRU", "B"], Rect::from_min_size(Pos2::new(kx0 + 48.0, ay), Vec2::new(kw * 5.0 - 54.0, 20.0)));
+    let aw = kw * 5.0 - 54.0 - 52.0;
+    ctl.choice(ui, state, out, &format!("{ch} Assign"), &["A", "THRU", "B"], Rect::from_min_size(Pos2::new(kx0 + 48.0, ay), Vec2::new(aw, 20.0)));
+    ctl.toggle(ui, state, out, &format!("{ch} Cue"), "CUE", CUE, Rect::from_min_size(Pos2::new(kx0 + 48.0 + aw + 4.0, ay), Vec2::new(46.0, 20.0)));
 }
 
 /// A channel strip laid out in a column, as on a club mixer: Trim, High,
@@ -139,6 +157,9 @@ pub fn column_strip(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<Sta
     ctl.choice(ui, state, out, &format!("{ch} Assign"), &["A", "THRU", "B"], Rect::from_min_size(Pos2::new(col.left() + 10.0, ay), Vec2::new(col.width() - 20.0, 22.0)));
     let fr = Rect::from_min_max(Pos2::new(col.center().x - 24.0, ay + 34.0), Pos2::new(col.center().x + 24.0, col.bottom() - 12.0));
     ctl.fader(ui, state, out, &format!("{ch} Fader"), fr, true);
+    // CUE beside the fader's foot, where a thumb finds it.
+    let cw = ((fr.left() - col.left()) - 16.0).clamp(30.0, 52.0);
+    ctl.toggle(ui, state, out, &format!("{ch} Cue"), "CUE", CUE, Rect::from_min_size(Pos2::new(fr.left() - cw - 8.0, fr.bottom() - 26.0), Vec2::new(cw, 26.0)));
 }
 
 /// The crossfader in the middle of `row`, Master at its right end.
@@ -149,4 +170,12 @@ pub fn master_row(ui: &mut egui::Ui, ctl: &mut Controls, state: &Arc<Mutex<State
     let m = Pos2::new(row.right() - 24.0, row.center().y);
     ui.painter().text(Pos2::new(m.x - 22.0, m.y), egui::Align2::RIGHT_CENTER, "MASTER", FontId::proportional(11.0), DIM);
     ctl.knob(ui, state, out, "Master", "", m, 13.0);
+    // Headphones at the left end: the cue / master blend and the level.
+    if state.lock().unwrap().params.iter().any(|p| p.name == "Phones") {
+        let (mix, ph) = (Pos2::new(row.left() + 66.0, row.center().y), Pos2::new(row.left() + 150.0, row.center().y));
+        ui.painter().text(Pos2::new(mix.x - 18.0, mix.y), egui::Align2::RIGHT_CENTER, "CUE/MST", FontId::proportional(10.0), CUE);
+        ctl.knob(ui, state, out, "Cue Mix", "", mix, 13.0);
+        ui.painter().text(Pos2::new(ph.x - 18.0, ph.y), egui::Align2::RIGHT_CENTER, "PHONES", FontId::proportional(10.0), CUE);
+        ctl.knob(ui, state, out, "Phones", "", ph, 13.0);
+    }
 }

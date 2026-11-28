@@ -5,9 +5,15 @@
 //! (stereo each; an input with nothing on it is silence).  Per channel: Trim
 //! (±12 dB), a three-band isolator EQ (Low / Mid / High, −26 dB = kill ..
 //! +6 dB), a one-knob Filter (low-pass left, high-pass right), a channel
-//! Fader, and which side of the crossfader it's on (A, THRU, B).  Then a
-//! constant-power Crossfader and a Master level.  Every gain is smoothed
+//! Fader, which side of the crossfader it's on (A, THRU, B), and Cue.  Then
+//! a constant-power Crossfader and a Master level.  Every gain is smoothed
 //! (10 ms), so automation doesn't zipper.
+//!
+//! Headphones: a second stereo output, "Phones".  Cue listens to a channel
+//! before its fader and the crossfader (after trim, EQ and filter, as on a
+//! club mixer).  Cue Mix blends the cued channels (0) with the master (1),
+//! and Phones sets the level.  With nothing cued, the phones hear the
+//! master, so they're never silent by surprise.
 //!
 //! This lives in Overdeck, not in freedj: freedj is a deck, and a mixer is
 //! the host's business.
@@ -35,6 +41,8 @@ struct Channel {
     fader: FloatParam,
     #[id = "assign"]
     assign: EnumParam<Assign>,
+    #[id = "cue"]
+    cue: BoolParam,
 }
 
 /// Which side of the crossfader a channel is on.
@@ -81,6 +89,13 @@ impl Channel {
             fader: FloatParam::new(format!("{ch} Fader"), 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),
             assign: EnumParam::new(format!("{ch} Assign"), side),
+            cue: BoolParam::new(format!("{ch} Cue"), false)
+                // "1" / "0" as well as "On" / "Off": a host's automation sends numbers.
+                .with_string_to_value(Arc::new(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "1" | "on" | "true" | "yes" => Some(true),
+                    "0" | "off" | "false" | "no" => Some(false),
+                    _ => None,
+                })),
         }
     }
 }
@@ -99,6 +114,10 @@ struct MixerParams {
     crossfader: FloatParam,
     #[id = "master"]
     master: FloatParam,
+    #[id = "cuemix"]
+    cue_mix: FloatParam,
+    #[id = "phones"]
+    phones: FloatParam,
 }
 
 impl Default for MixerParams {
@@ -112,6 +131,10 @@ impl Default for MixerParams {
             crossfader: FloatParam::new("Crossfader", 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),
             master: FloatParam::new("Master", 0.0, FloatRange::Linear { min: -24.0, max: 6.0 })
+                .with_step_size(0.1).with_unit(" dB").with_smoother(SmoothingStyle::Linear(10.0)),
+            cue_mix: FloatParam::new("Cue Mix", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(10.0)),
+            phones: FloatParam::new("Phones", 0.0, FloatRange::Linear { min: -24.0, max: 6.0 })
                 .with_step_size(0.1).with_unit(" dB").with_smoother(SmoothingStyle::Linear(10.0)),
         }
     }
@@ -134,11 +157,13 @@ impl Default for Mixer {
 }
 
 /// One channel's settings for this sample (advancing its smoothers).
-struct Gains { pre: f32, low: f32, mid: f32, high: f32, filter: f32, side: Side }
+struct Gains { trim: f32, fader: f32, low: f32, mid: f32, high: f32, filter: f32, side: Side, cue: bool }
 
 fn gains(c: &Channel) -> Gains {
     Gains {
-        pre: db_to_gain(c.trim.smoothed.next()) * fader(c.fader.smoothed.next()),
+        trim: db_to_gain(c.trim.smoothed.next()),
+        fader: fader(c.fader.smoothed.next()),
+        cue: c.cue.value(),
         low: db_to_gain(c.low.smoothed.next()),
         mid: db_to_gain(c.mid.smoothed.next()),
         high: db_to_gain(c.high.smoothed.next()),
@@ -158,7 +183,8 @@ impl Plugin for Mixer {
         main_input_channels: NonZeroU32::new(2),
         main_output_channels: NonZeroU32::new(2),
         aux_input_ports: &[new_nonzero_u32(2), new_nonzero_u32(2), new_nonzero_u32(2)],
-        names: PortNames { main_input: Some("Deck A"), aux_inputs: &["Deck B", "Deck C", "Deck D"], ..PortNames::const_default() },
+        aux_output_ports: &[new_nonzero_u32(2)],
+        names: PortNames { main_input: Some("Deck A"), aux_inputs: &["Deck B", "Deck C", "Deck D"], main_output: Some("Master"), aux_outputs: &["Phones"], ..PortNames::const_default() },
         ..AudioIOLayout::const_default()
     }];
 
@@ -180,20 +206,30 @@ impl Plugin for Mixer {
             let mut it = aux.inputs.iter_mut().map(|b| &*b.as_slice_immutable());
             [it.next(), it.next(), it.next()]
         };
+        let mut phones = aux.outputs.first_mut().map(|b| b.as_slice());
         let main = buffer.as_slice();
         let frames = main.first().map_or(0, |c| c.len());
         for i in 0..frames {
             let g = [gains(&p.a), gains(&p.b), gains(&p.c), gains(&p.d)];
             let xf = crossfader(p.crossfader.smoothed.next());
             let master = db_to_gain(p.master.smoothed.next());
+            let cue_mix = p.cue_mix.smoothed.next();
+            let phones_gain = db_to_gain(p.phones.smoothed.next());
+            let any_cue = g.iter().any(|g| g.cue);
             for ch in 0..main.len().min(2) {
-                let mut sum = 0.0;
+                let (mut sum, mut cue) = (0.0, 0.0);
                 for (c, g) in g.iter().enumerate() {
                     let x = if c == 0 { main[ch][i] } else { aux_in[c - 1].and_then(|s| s.get(ch)).map_or(0.0, |s| s[i]) };
-                    let y = self.iso[c][ch].run(x * g.pre, g.low, g.mid, g.high);
-                    sum += self.filter[c][ch].run(y, g.filter) * side_gain(g.side, xf);
+                    let y = self.iso[c][ch].run(x * g.trim, g.low, g.mid, g.high);
+                    let y = self.filter[c][ch].run(y, g.filter);
+                    if g.cue { cue += y; }
+                    sum += y * g.fader * side_gain(g.side, xf);
                 }
-                main[ch][i] = sum * master;
+                let out = sum * master;
+                main[ch][i] = out;
+                if let Some(ph) = phones.as_mut().and_then(|s| s.get_mut(ch)) {
+                    ph[i] = phones_gain * if any_cue { cue * (1.0 - cue_mix) + out * cue_mix } else { out };
+                }
             }
         }
         ProcessStatus::Normal

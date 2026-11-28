@@ -79,6 +79,10 @@ pub struct MixerCfg {
     pub inputs: Vec<usize>,
     #[serde(default = "default_out")]
     pub out: [usize; 2],
+    /// The device channels for the mixer's Phones output (its second port),
+    /// if it has one: headphone cue.
+    #[serde(default)]
+    pub phones: Option<[usize; 2]>,
 }
 
 fn first_two() -> Vec<usize> { vec![0, 1] }
@@ -237,7 +241,7 @@ impl Config {
 
     /// Device channels the decks and mixer need.
     pub fn channels(&self) -> usize {
-        self.decks.iter().filter_map(|d| self.deck_out(d)).chain(self.mixer.iter().map(|m| m.out))
+        self.decks.iter().filter_map(|d| self.deck_out(d)).chain(self.mixer.iter().flat_map(|m| std::iter::once(m.out).chain(m.phones)))
             .flatten().max().map_or(2, |m| (m + 1).max(2))
     }
 }

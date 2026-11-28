@@ -27,12 +27,22 @@ fn rms(ch: usize, s: &[f32], sec: usize, low: bool) -> f32 {
     (acc / n as f32).sqrt()
 }
 
+/// The RMS of frame channel `c` over second `sec`.
+fn rms_at(ch: usize, s: &[f32], c: usize, sec: usize) -> f32 {
+    let fr: Vec<f32> = s.chunks(ch).skip(sec * 48_000).take(48_000).map(|f| f[c]).collect();
+    (fr.iter().map(|x| x * x).sum::<f32>() / fr.len().max(1) as f32).sqrt()
+}
+
 /// Render a fixture (TRACK_A / TRACK_B / MIXER filled in) for `secs`; its output dir.
 fn render(fixture: &str, secs: u32) -> Option<PathBuf> {
     if std::env::var("OVERDECK_E2E").as_deref() != Ok("1") {
         eprintln!("skipped: set OVERDECK_E2E=1");
         return None;
     }
+    // One render at a time: freedj decks in parallel processes fight over
+    // their network ports and a render can fail (seen as a flaky test).
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let freedj = root.join("../freedj-3000");
     let a = std::env::var("TRACK_A").map(PathBuf::from).unwrap_or(freedj.join("techno.mp3"));
@@ -99,4 +109,18 @@ fn the_mixer_crossfades_and_kills_bass_on_cue() {
     let (b10, m10) = (rms(2, &db, 10, false), rms(cm, &m, 10, false));
     eprintln!("10 s: B {b10:.3} mix {m10:.3}");
     assert!((m10 / b10 - 1.0).abs() < 0.1, "crossfader on B: the mix is deck B ({m10} vs {b10})");
+}
+
+#[test]
+fn headphone_cue_hears_a_channel_before_its_fader() {
+    let Some(tmp) = render("cue", 8) else { return };
+    let (cm, m) = read(&tmp.join("out/mix.wav"));
+    assert_eq!(cm, 4, "master on 1-2, phones on 3-4");
+    let (master3, phones3) = (rms_at(cm, &m, 0, 3), rms_at(cm, &m, 2, 3));
+    let (master7, phones7) = (rms_at(cm, &m, 0, 7), rms_at(cm, &m, 2, 7));
+    eprintln!("3 s (fader down, cued): master {master3:.4} phones {phones3:.4}; 7 s (fader up, no cue): master {master7:.4} phones {phones7:.4}");
+    assert!(phones3 > 0.05, "the cued deck is in the phones");
+    assert!(master3 < 0.001, "and not in the master: its fader is down");
+    assert!(master7 > 0.05, "fader up: the master hears it");
+    assert!((phones7 / master7 - 1.0).abs() < 0.05, "nothing cued: the phones hear the master");
 }

@@ -47,7 +47,7 @@ In order of how fast a DJ would notice it's gone.
 
 ## The plan
 
-### Step 1: the cue bus
+### Step 1: the cue bus (done 2026-11-28, one interface; a second device is still to do)
 
 - **Mixer plugin:**
   - add a per-channel **Cue** toggle, **Cue Mix** (cue ↔ master) and

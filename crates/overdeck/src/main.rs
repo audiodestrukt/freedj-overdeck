@@ -187,6 +187,7 @@ fn engine(cfg: &Config, h: &mut Host) -> (Engine, Sender, Vec<rtrb::Consumer<eng
     let routes = h.decks.iter().map(|d| cfg.deck_out(&d.cfg).map(|out| Route { out, gain: d.cfg.gain })).collect();
     let mixer = h.mixer.as_ref().zip(cfg.mixer.as_ref()).map(|(inst, m)| MixerStage {
         proc: inst.processor(), inputs: m.inputs.clone(), ports: inst.input_ports(), route: Route { out: m.out, gain: 1.0 },
+        phones: m.phones.map(|out| Route { out, gain: 1.0 }),
     });
     let (clock, shared) = clock::Clock::new(&cfg.clock, cfg.sample_rate);
     h.clock = Some(shared);

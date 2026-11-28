@@ -262,6 +262,13 @@ impl Instance {
         unsafe { a.count.map_or(0, |c| c(self.h.plugin, true)) as usize }
     }
 
+    /// How many audio output ports the plugin has (at least 1).  The host
+    /// passes exactly this many, for the same reason as the inputs.
+    pub fn output_ports(&self) -> usize {
+        let Some(a) = self.h.ext::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else { return 1 };
+        (unsafe { a.count.map_or(1, |c| c(self.h.plugin, false)) } as usize).max(1)
+    }
+
     pub fn save_state(&self) -> Result<Vec<u8>> {
         let s = self.h.ext::<clap_plugin_state>(CLAP_EXT_STATE).ok_or_else(|| anyhow!("no clap.state"))?;
         let mut out: Vec<u8> = Vec::new();
@@ -310,7 +317,9 @@ impl Instance {
 
     /// The audio-thread half.  Only one at a time.
     pub fn processor(&self) -> Processor {
-        Processor { h: Arc::clone(&self.h), started: false, steady: 0, events: Vec::new(), outs: [Vec::new(), Vec::new()], transport: None }
+        let out_ports = self.output_ports().min(MAX_OUTPUTS);
+        if self.output_ports() > MAX_OUTPUTS { log::warn!("clap: {} output ports; the host takes the first {MAX_OUTPUTS}", self.output_ports()); }
+        Processor { h: Arc::clone(&self.h), started: false, steady: 0, events: Vec::new(), outs: Default::default(), out_ports, transport: None }
     }
 }
 
@@ -348,6 +357,9 @@ mod transport_tests {
 
 /// The most stereo input ports a plugin gets.
 pub const MAX_INPUTS: usize = 4;
+/// The most stereo output ports the host reads (the main one, then aux:
+/// the mixer's Phones).
+pub const MAX_OUTPUTS: usize = 2;
 
 /// A parameter change for the next block, at a frame within it.
 #[derive(Clone, Copy, Debug)]
@@ -394,7 +406,9 @@ pub struct Processor {
     started: bool,
     steady: i64,
     events: Vec<clap_event_param_value>,
-    outs: [Vec<f32>; 2],
+    /// Each output port's left and right.
+    outs: [[Vec<f32>; 2]; MAX_OUTPUTS],
+    out_ports: usize,
     transport: Option<clap_event_transport>,
 }
 
@@ -443,9 +457,14 @@ impl Processor {
                 value: e.value,
             });
         }
-        for o in &mut self.outs { o.resize(frames, 0.0); }
-        let mut chans = [self.outs[0].as_mut_ptr(), self.outs[1].as_mut_ptr()];
-        let mut out = clap_audio_buffer { data32: chans.as_mut_ptr(), data64: ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
+        for o in self.outs.iter_mut().flatten() { o.resize(frames, 0.0); }
+        let mut chans = [[ptr::null_mut::<f32>(); 2]; MAX_OUTPUTS];
+        for (c, [l, r]) in chans.iter_mut().zip(self.outs.iter_mut()) { *c = [l.as_mut_ptr(), r.as_mut_ptr()]; }
+        let empty_out = clap_audio_buffer { data32: ptr::null_mut(), data64: ptr::null_mut(), channel_count: 0, latency: 0, constant_mask: 0 };
+        let mut out = [empty_out; MAX_OUTPUTS];
+        for (b, c) in out.iter_mut().zip(chans.iter_mut()) {
+            *b = clap_audio_buffer { data32: c.as_mut_ptr(), data64: ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
+        }
         // CLAP wants mutable pointers even for inputs; it doesn't write them.
         // On the stack: nothing allocates per block.  Up to MAX_INPUTS ports.
         if inputs.len() > MAX_INPUTS { bail!("{} input ports; at most {MAX_INPUTS}", inputs.len()); }
@@ -466,16 +485,22 @@ impl Processor {
             steady_time: self.steady,
             frames_count: frames as u32,
             transport: self.transport.as_ref().map_or(ptr::null(), |t| t as *const clap_event_transport),
-            audio_inputs: if in_bufs.is_empty() { ptr::null() } else { in_bufs.as_ptr() }, audio_outputs: &mut out,
-            audio_inputs_count: in_bufs.len() as u32, audio_outputs_count: 1,
+            audio_inputs: if in_bufs.is_empty() { ptr::null() } else { in_bufs.as_ptr() }, audio_outputs: out.as_mut_ptr(),
+            audio_inputs_count: in_bufs.len() as u32, audio_outputs_count: self.out_ports as u32,
             in_events: &ins, out_events: &outs,
         };
         let st = unsafe { ((*self.h.plugin).process.ok_or_else(|| anyhow!("no process"))?)(self.h.plugin, &p) };
         self.steady += frames as i64;
         if st == CLAP_PROCESS_ERROR { bail!("process error"); }
-        left[..frames].copy_from_slice(&self.outs[0]);
-        right[..frames].copy_from_slice(&self.outs[1]);
+        left[..frames].copy_from_slice(&self.outs[0][0]);
+        right[..frames].copy_from_slice(&self.outs[0][1]);
         Ok(())
+    }
+
+    /// Output port `k`'s last block (left, right); port 0 is what `process`
+    /// copied out.  None past the plugin's ports.
+    pub fn output(&self, k: usize) -> Option<(&[f32], &[f32])> {
+        (k < self.out_ports).then(|| (&self.outs[k][0][..], &self.outs[k][1][..]))
     }
 }
 

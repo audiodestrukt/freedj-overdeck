@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- Headphone cue. The mixer has a CUE key per channel and a second stereo
+  output, Phones. Cue hears a channel before its fader and the crossfader
+  (after trim, EQ and filter). Cue Mix blends the cued channels with the
+  master, and Phones sets the level; with nothing cued the phones hear the
+  master. `[mixer] phones = [2, 3]` routes the Phones output to those
+  device channels. On screen: a CUE key on every strip (DECKS and MIXER)
+  and CUE/MST and PHONES knobs on the master row. End-to-end test: a
+  cued deck with its fader down is in the phones and not the master.
+- clap-host passes every output port a plugin declares (nih-plug reads its
+  aux outputs without checking the count), and `Processor::output(k)`
+  reads them.
+- The latency bench (docs/plans/11-real-deck-tests.md, test 1). It counts
+  late and over-budget audio callbacks and prints CLEAN / NOT CLEAN at
+  exit; `run --block N` overrides the block size. `tools/latency/`
+  measures how fast a deck answers: start, stop and scrub take 7–20 ms,
+  but a pitch move while playing takes 90–140 ms (freedj's ring).
+- `[clock] latency_ms`. The output latency is the measured figure if set,
+  else the device's report, else two blocks (PipeWire's ALSA plugin
+  reports 0).
 - Audio inputs for decks: `input = [a, b]` on a `[[deck]]` feeds those
   device input channels to the deck's audio input port. The input is
   opened on the output device where it has one, so the two share a clock.

@@ -1,0 +1,51 @@
+# Headphone cue: deck A plays from 1 s with its fader down and Cue on.  The
+# master (channels 1-2) is silent, the phones (3-4) hear A.
+#   5 s  A's fader comes up and Cue goes off: the master hears A, and the
+#        phones (nothing cued) hear the master.
+sample_rate = 48000
+block = 256
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[mixer]
+plugin = "MIXER"
+inputs = [0]
+out    = [0, 1]
+phones = [2, 3]
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "A Fader"
+value = 0.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "A Cue"
+value = 1.0
+
+[[automate]]
+at = 0.0
+target = "mixer"
+param = "Crossfader"
+value = 0.0
+
+[[step]]
+at = 1.0
+deck = 0
+play = true
+
+[[automate]]
+at = 5.0
+target = "mixer"
+param = "A Fader"
+value = 1.0
+
+[[automate]]
+at = 5.0
+target = "mixer"
+param = "A Cue"
+value = 0.0

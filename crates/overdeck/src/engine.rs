@@ -20,6 +20,8 @@ pub struct MixerStage {
     /// feeds silent (some plugins read every port they declare).
     pub ports: usize,
     pub route: Route,
+    /// Where its second output (Phones) goes, if anywhere.
+    pub phones: Option<Route>,
 }
 
 /// An effect after a deck: its processor and how many input ports it has
@@ -298,6 +300,9 @@ impl Engine {
                 r.fill(0.0);
             }
             add(out, self.channels, &m.route, l, r);
+            if let (Some(route), Some((pl, pr))) = (&m.phones, m.proc.output(1)) {
+                add(out, self.channels, route, &pl[..frames], &pr[..frames]);
+            }
         }
         self.frame += frames as u64;
     }
