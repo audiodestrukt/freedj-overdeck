@@ -287,10 +287,28 @@ Either is freedj work. Until it's done, control mode is fine for PLAY,
 CUE, hot cues and scrubbing a paused deck, but a jog nudge or a scratch on
 a playing deck lags by about 0.1 s.
 
+**After freedj c7d1fc5** (the ring filled only to one block at the
+current speed, plus two of the largest requests seen, plus 8 ms):
+- a pitch move at 256 frames is heard **66–101 ms** after it, down from
+  111–131. freedj measured that, and `tools/latency/run.sh` here gives
+  77–97;
+- WSOLA: 71–102 ms;
+- PLAY, pause and scrub: unchanged.
+
+What's left, by freedj's account:
+- about 25 ms of ring;
+- the stretcher's own delay;
+- the plugin's event path: parameters reach the deck through a channel
+  and are applied once per drawn frame, up to 16 ms.
+
+The next lever is waking the deck loop on an event, or the plugin storing
+the speed straight into the audio path.
+
 | Test | Date | Setup | Result | Verdict |
 |---|---|---|---|---|
 | 1 desktop | 2026-11-28 | PipeWire ALSA, 40 s | host clean at 256 with 4 decks | open: needs `hw:` |
 | 1 step 1 (deck answer) | 2026-11-28 | render, click train | start/stop/scrub 7–20 ms; a pitch move while playing 90–140 ms (the ring) | freedj's ring must shrink for nudge, scratch and DVS |
+| 1 step 1, after freedj c7d1fc5 | 2026-11-28 | same | pitch move 66–101 ms | better; the event path (≤16 ms) and the stretcher are next |
 | 1 Pi 5 | | | | |
 | 2 | | | | |
 | 3 switch | | | | |
