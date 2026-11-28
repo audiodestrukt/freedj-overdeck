@@ -8,6 +8,9 @@
 //! bar  = 4            # beats a bar (Link's quantum: bars line up across apps)
 //! link = true         # join Ableton Link
 //! start_stop = false  # follow Link's start / stop (otherwise always running)
+//! latency_ms = 12     # the output's latency, measured (otherwise the device's
+//!                     # report; two blocks when it reports none, as PipeWire's
+//!                     # ALSA plugin does)
 //! ```
 //!
 //! Free-running, the clock counts frames.  On Ableton Link it asks the
@@ -37,13 +40,15 @@ pub struct ClockCfg {
     pub link: bool,
     #[serde(default)]
     pub start_stop: bool,
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
 }
 
 fn default_bpm() -> f64 { 120.0 }
 fn four() -> u16 { 4 }
 
 impl Default for ClockCfg {
-    fn default() -> Self { ClockCfg { bpm: default_bpm(), bar: 4, link: false, start_stop: false } }
+    fn default() -> Self { ClockCfg { bpm: default_bpm(), bar: 4, link: false, start_stop: false, latency_ms: None } }
 }
 
 /// What the main thread (and the screen) sees of the clock.
@@ -149,9 +154,32 @@ impl Clock {
     }
 }
 
+/// Where the output latency comes from: the config's measurement, else
+/// the device's report, else two blocks (a device that reports nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LatencyFrom { Config, Device, Guess }
+
+/// The output latency to use, in µs, and where it came from.
+pub fn output_latency(cfg: &ClockCfg, reported_us: i64, block: u32, rate: u32) -> (i64, LatencyFrom) {
+    match cfg.latency_ms {
+        Some(ms) => ((ms * 1000.0) as i64, LatencyFrom::Config),
+        None if reported_us > 0 => (reported_us, LatencyFrom::Device),
+        None => (2 * i64::from(block) * 1_000_000 / i64::from(rate), LatencyFrom::Guess),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_latency_falls_back_to_two_blocks_when_the_device_says_nothing() {
+        let c = ClockCfg::default();
+        assert_eq!(output_latency(&c, 0, 256, 48_000), (10_666, LatencyFrom::Guess));
+        assert_eq!(output_latency(&c, 7_000, 256, 48_000), (7_000, LatencyFrom::Device));
+        let m = ClockCfg { latency_ms: Some(12.5), ..Default::default() };
+        assert_eq!(output_latency(&m, 7_000, 256, 48_000), (12_500, LatencyFrom::Config));
+    }
 
     #[test]
     fn free_running_counts_beats_by_the_frame() {

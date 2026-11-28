@@ -1,0 +1,92 @@
+# freedj's answer times inside Overdeck (plans/11 test 1, step 1).
+sample_rate = 48000
+block = 256
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "CLICKS"
+
+[[step]]
+at = 3.00
+deck = 0
+play = true
+
+[[step]]
+at = 3.10
+deck = 0
+pitch = 0.0
+
+[[step]]
+at = 7.00
+deck = 0
+pitch = 16.0
+
+[[step]]
+at = 11.00
+deck = 0
+play = false
+
+[[step]]
+at = 11.10
+deck = 0
+pitch = 16.0
+
+[[step]]
+at = 13.00
+deck = 0
+touch = true
+
+[[step]]
+at = 13.50
+deck = 0
+jog = 40
+
+[[step]]
+at = 13.60
+deck = 0
+jog = 40
+
+[[step]]
+at = 13.70
+deck = 0
+jog = 40
+
+[[step]]
+at = 13.80
+deck = 0
+jog = 40
+
+[[step]]
+at = 13.90
+deck = 0
+jog = 40
+
+[[step]]
+at = 14.00
+deck = 0
+jog = 40
+
+[[step]]
+at = 14.10
+deck = 0
+jog = 40
+
+[[step]]
+at = 14.20
+deck = 0
+jog = 40
+
+[[step]]
+at = 14.30
+deck = 0
+jog = 40
+
+[[step]]
+at = 14.40
+deck = 0
+jog = 40
+
+[[step]]
+at = 15.00
+deck = 0
+touch = false

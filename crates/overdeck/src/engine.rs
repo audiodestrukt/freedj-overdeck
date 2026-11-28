@@ -107,6 +107,11 @@ pub struct Engine {
     input: Option<Input>,
     /// One block of the device's input, interleaved.
     in_block: Vec<f32>,
+    /// Frames rendered so far.
+    frame: u64,
+    /// `render` only (it allocates): every event a deck took, and the frame
+    /// it took it at, for measuring how long a deck takes to answer.
+    pub probe: Option<Vec<(usize, u64, ParamEvent)>>,
 }
 
 /// The main thread's end: push events to a plugin (decks 0.., then the
@@ -152,6 +157,8 @@ impl Engine {
             in_bufs: (0..n).map(|_| (vec![0.0; max_block], vec![0.0; max_block])).collect(),
             input: None,
             in_block: Vec::new(),
+            frame: 0,
+            probe: None,
         }, Sender(tx), bands)
     }
 
@@ -234,6 +241,7 @@ impl Engine {
         self.read_input(frames);
         for i in 0..self.procs.len() {
             self.events(i);
+            if let Some(p) = &mut self.probe { p.extend(self.ev.iter().map(|e| (i, self.frame, *e))); }
             let (l, r) = &mut self.last[i];
             let (l, r) = (&mut l[..frames], &mut r[..frames]);
             // Its input ports: exactly as many as it declares (nih-plug's
@@ -291,6 +299,7 @@ impl Engine {
             }
             add(out, self.channels, &m.route, l, r);
         }
+        self.frame += frames as u64;
     }
 }
 

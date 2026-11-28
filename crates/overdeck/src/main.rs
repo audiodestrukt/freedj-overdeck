@@ -394,10 +394,18 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let stats = Arc::new(stats::Stats::new(cfg.block, cfg.sample_rate));
     let (st, st_err) = (Arc::clone(&stats), Arc::clone(&stats));
     let mut timer = stats::Stats::timer();
+    let (clock_cfg, block, rate) = (cfg.clock.clone(), cfg.block, cfg.sample_rate);
+    let mut said = None;
     let stream = device.build_output_stream(&sc, move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
         // How long until this block is heard: the clock's beat is for then.
         let ts = info.timestamp();
-        let latency = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
+        let reported = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
+        let (latency, from) = clock::output_latency(&clock_cfg, reported, block, rate);
+        if said != Some(from) {
+            // Once, and again if it changes (a log line from the audio thread, rarely).
+            log::info!("audio: output latency {:.1} ms ({from:?}; the device reports {:.1} ms)", latency as f64 / 1000.0, reported as f64 / 1000.0);
+            said = Some(from);
+        }
         let t0 = st.begin(&mut timer, latency);
         eng.render(out, latency);
         st.end(t0);
@@ -435,6 +443,7 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
     let mut autos = automation(cfg, &h)?;
     let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
     input::open_file(cfg, &mut eng)?;
+    eng.probe = Some(Vec::new());
     let done = Arc::new(AtomicBool::new(false));
     let (rate, block, n) = (cfg.sample_rate, cfg.block as usize, h.decks.len());
     let total = (secs * f64::from(rate)) as usize;
@@ -466,6 +475,10 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
         }
         mix.finalize()?;
         for w in stems { w.finalize()?; }
+        // When each deck took each event: events.csv, for measuring how long a deck takes to answer.
+        let mut ev = String::from("deck,frame,param,value\n");
+        for (d, f, e) in eng.probe.take().unwrap_or_default() { ev += &format!("{d},{f},{},{}\n", e.id, e.value); }
+        std::fs::write(dir2.join("events.csv"), ev)?;
         drop(eng);   // the processors stop on this thread, as CLAP wants
         Ok(())
     })?;

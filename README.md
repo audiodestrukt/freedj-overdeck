@@ -114,6 +114,7 @@ bpm  = 126        # with Link: until a session says otherwise
 bar  = 4          # beats a bar (Link's quantum: bars line up across apps)
 link = true       # join Ableton Link
 start_stop = false
+latency_ms = 12   # optional: the output's latency, measured (otherwise the device's report, or two blocks if it reports none)
 ```
 
 On Ableton Link, the clock gives each block the session's beat at the

@@ -227,7 +227,8 @@ rather than leaving it as "later", so the plan stays a plan.
    plugin: cpal's playback timestamp equals the callback's. The Link clock
    (03) is then not allowing for latency on this setup. Fall back to the
    block size × periods when the timestamp gives nothing, and check it on
-   a `hw:` device.
+   a `hw:` device. **Done:** two blocks when the device reports nothing, or
+   `[clock] latency_ms` from a measurement; logged once at start.
 
 **Verdict so far:** not yet decided.
 - The host passes at 256 with 4 decks, through PipeWire.
@@ -241,9 +242,55 @@ rather than leaving it as "later", so the plan stays a plan.
 2. try the small-ring and processor-in-callback modes;
 3. rerun this sweep on `hw:`.
 
+### Test 1, step 1, 2026-11-28: how fast a freedj deck answers in Overdeck
+
+**Method:**
+- `overdeck render` writes `events.csv`: each control, and the frame
+  where the deck took it (the engine's probe).
+- The deck plays a click train: a 2 ms burst every 25 ms.
+- A script measures from the control's frame to the change in the deck's
+  own output (`deck0.wav`). The host's block size and the device are not
+  in the figure, so add them for hand-to-ear.
+- Runs vary by about ±5 ms, because the controls pass through polling
+  threads: Overdeck's main loop, and the plugin's 1 ms parameter thread.
+
+| Control | Rubber Band (default), 256 | Rubber Band, 64 | WSOLA, 256 |
+|---|---|---|---|
+| PLAY → sound | 11–16 ms | 20 ms | 16 ms |
+| Pause → silent | 0–11 ms | 3 ms | 18 ms |
+| Jog while paused → sound (scrub) | 7–11 ms | 16 ms | 33 ms |
+| **Pitch move while playing → heard** | **110–131 ms** | **119–140 ms** | **91–113 ms** |
+
+Bungee reports 8,193 frames (170 ms) of latency of its own, and it smears
+the clicks too much to measure.
+
+**What it says:**
+- **Start, stop and scrubbing are fine** (7–20 ms). The ring is flushed on
+  those, and the scrub renders just ahead.
+- **Anything continuous while playing is not.** A pitch move, a nudge, and
+  DVS (where the record's speed changes all the time) all queue behind
+  the ring, about 64 ms, plus the stretcher. That's 90–140 ms, 10× the
+  target.
+- The stretcher is the smaller part (WSOLA saves about 20 ms). The ring is
+  the larger part.
+- `OPENDECK_RING_MS` can't shrink it: its floor is
+  `BACK_PRESSURE_SLOTS * 2` = 8,192 samples, which is already the
+  default. The ring is sized for a 0.25× worst case at 512-frame blocks.
+
+**What freedj needs for control mode and DVS while playing:**
+- a ring sized to the speed actually playing and the host's block (not
+  the 0.25× worst case), or a flush on a speed change, as on a seek;
+- or the processor run from the host's callback
+  (`AudioOut::runs_processor`), which has no ring at all.
+
+Either is freedj work. Until it's done, control mode is fine for PLAY,
+CUE, hot cues and scrubbing a paused deck, but a jog nudge or a scratch on
+a playing deck lags by about 0.1 s.
+
 | Test | Date | Setup | Result | Verdict |
 |---|---|---|---|---|
-| 1 desktop | 2026-11-28 | PipeWire ALSA, 40 s | host clean at 256 with 4 decks; freedj's ring adds ~50–64 ms | open: needs `hw:` and the ring |
+| 1 desktop | 2026-11-28 | PipeWire ALSA, 40 s | host clean at 256 with 4 decks | open: needs `hw:` |
+| 1 step 1 (deck answer) | 2026-11-28 | render, click train | start/stop/scrub 7–20 ms; a pitch move while playing 90–140 ms (the ring) | freedj's ring must shrink for nudge, scratch and DVS |
 | 1 Pi 5 | | | | |
 | 2 | | | | |
 | 3 switch | | | | |
