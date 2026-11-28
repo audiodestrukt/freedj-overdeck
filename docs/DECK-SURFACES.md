@@ -96,14 +96,14 @@ of a 256-frame block). Where freedj adds latency depends on the path:
   app and the plugin alike) and the ring is flushed. Hand to ear is about
   one input block + the decoder's 10 ms speed update + one output block:
   roughly 15–25 ms at 256 frames. Not yet measured end to end.
-- **The jog: the ring.** A paused vinyl scrub stays 50 ms ahead
-  (`SCRUB_AHEAD_S`, sized for PipeWire's ~1024-frame pulls). A bend while
-  playing goes through the stretcher and the ring (8192 samples, about 3/4
-  full: ~64 ms plus the stretcher's own latency).
-- **Fix for the jog:** drive the jog the way DVS drives the record, by
-  setting a speed that the callback reads at (`Drive`), not by rendering
-  ahead into the ring. The ring then only matters for normal play, where
-  latency is invisible (PLAY and CUE already flush it).
+- **The jog scratch: fixed (freedj b98568f).** A paused jog or a VINYL
+  scratch is now read in the output callback too (`ScrubRender`): a buffer
+  behind the wheel, where it was 50 ms.
+- **Still through the ring: a CDJ-mode nudge while playing.** It changes
+  the stretcher's speed, so it is heard after the ring (8192 samples,
+  about 3/4 full: ~64 ms) plus the stretcher's own latency. A nudge is a
+  tempo move, not a scratch, so this matters less; the fix would be a
+  varispeed trim in the callback on top of the stretched audio.
 
 ## Open questions
 
