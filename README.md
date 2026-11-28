@@ -136,6 +136,20 @@ DJ Link.
 
 ## Real decks beside plugin decks
 
+Any deck with an audio out can drive a deck in Overdeck through DVS: a
+CDJ-1000 with a timecode CD, or a turntable with a timecode record, into
+an input on your interface.
+
+```toml
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+input  = [0, 1]                # device inputs 1/2 carry the timecode
+```
+
+Turn DVS on in that deck's MENU (ABS, REL or INT); the record then plays
+the deck, forward, backward and scratched. Each deck takes its own input
+pair. docs/DECK-SURFACES.md has the plan for every kind of deck.
+
 A slot can mirror a real player on Pro DJ Link instead of playing:
 
 ```toml

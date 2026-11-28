@@ -29,6 +29,22 @@ pub struct Insert {
     pub ports: usize,
 }
 
+/// Where the device's input comes from, interleaved, `channels` wide.
+pub enum Input {
+    /// A live input stream's callback pushes into the ring (`input.rs`).
+    Live { rx: rtrb::Consumer<f32>, channels: usize },
+    /// `overdeck render`: a file, looped.
+    File { samples: Vec<f32>, channels: usize, pos: usize },
+}
+
+/// A deck's audio input ports: how many it declares (it gets exactly that
+/// many, silent unless fed) and the device input channels on the first.
+#[derive(Clone, Copy, Default)]
+pub struct DeckInput {
+    pub ports: usize,
+    pub from: Option<[usize; 2]>,
+}
+
 /// Each deck's low / mid / high level, a column per ~10 ms: the screen's
 /// scrolling waveforms are drawn from what the decks actually play.
 pub type Bands = [f32; 3];
@@ -85,6 +101,12 @@ pub struct Engine {
     pub last: Vec<(Vec<f32>, Vec<f32>)>,
     /// The mixer's last block.
     pub mix: (Vec<f32>, Vec<f32>),
+    /// Each deck's input ports, and the block of input each one reads.
+    deck_in: Vec<DeckInput>,
+    in_bufs: Vec<(Vec<f32>, Vec<f32>)>,
+    input: Option<Input>,
+    /// One block of the device's input, interleaved.
+    in_block: Vec<f32>,
 }
 
 /// The main thread's end: push events to a plugin (decks 0.., then the
@@ -126,10 +148,70 @@ impl Engine {
             ev: Vec::with_capacity(256),
             last: (0..n).map(|_| (vec![0.0; max_block], vec![0.0; max_block])).collect(),
             mix: (vec![0.0; max_block], vec![0.0; max_block]),
+            deck_in: vec![DeckInput::default(); n],
+            in_bufs: (0..n).map(|_| (vec![0.0; max_block], vec![0.0; max_block])).collect(),
+            input: None,
+            in_block: Vec::new(),
         }, Sender(tx), bands)
     }
 
     pub fn channels(&self) -> usize { self.channels }
+
+    /// Each deck's input ports and what feeds them (main thread, before the
+    /// engine starts).
+    pub fn set_deck_inputs(&mut self, v: Vec<DeckInput>) {
+        for (d, i) in self.deck_in.iter_mut().zip(v) { *d = i; }
+    }
+
+    /// The device's input (main thread, before the engine starts).
+    pub fn set_input(&mut self, input: Input, max_block: usize) {
+        let ch = match &input { Input::Live { channels, .. } | Input::File { channels, .. } => *channels };
+        self.in_block = vec![0.0; max_block * ch];
+        self.input = Some(input);
+    }
+
+    /// One block of the device's input into `in_block`, then each fed
+    /// deck's pair out of it.  A live ring short of a block plays silence
+    /// for what's missing; one holding more than a few blocks drops the
+    /// oldest, so the input's latency stays bounded.
+    fn read_input(&mut self, frames: usize) {
+        let Some(input) = &mut self.input else { return };
+        let ch = match input { Input::Live { channels, .. } | Input::File { channels, .. } => (*channels).max(1) };
+        let want = frames * ch;
+        if self.in_block.len() < want { self.in_block.resize(want, 0.0); }   // a device breaking its block size: once
+        let blk = &mut self.in_block[..want];
+        match input {
+            Input::Live { rx, .. } => {
+                // Keep at most a few blocks queued: drop the oldest beyond.
+                let queued = rx.slots();
+                let excess = queued.saturating_sub(want * 4);
+                let excess = excess - excess % ch;
+                if excess > 0 { if let Ok(c) = rx.read_chunk(excess) { c.commit_all(); } }
+                let got = rx.slots().min(want);
+                let got = got - got % ch;
+                if let Ok(c) = rx.read_chunk(got) {
+                    let (a, b) = c.as_slices();
+                    blk[..a.len()].copy_from_slice(a);
+                    blk[a.len()..a.len() + b.len()].copy_from_slice(b);
+                    c.commit_all();
+                }
+                blk[got..].fill(0.0);
+            }
+            Input::File { samples, pos, .. } => {
+                for v in blk.iter_mut() {
+                    *v = if samples.is_empty() { 0.0 } else { let x = samples[*pos]; *pos = (*pos + 1) % samples.len(); x };
+                }
+            }
+        }
+        for (d, (l, r)) in self.deck_in.iter().zip(self.in_bufs.iter_mut()) {
+            let Some([a, b]) = d.from else { continue };
+            if l.len() < frames { l.resize(frames, 0.0); r.resize(frames, 0.0); }
+            for f in 0..frames {
+                l[f] = if a < ch { blk[f * ch + a] } else { 0.0 };
+                r[f] = if b < ch { blk[f * ch + b] } else { 0.0 };
+            }
+        }
+    }
 
     fn events(&mut self, ring: usize) {
         self.ev.clear();
@@ -149,11 +231,22 @@ impl Engine {
             if l.len() < frames { l.resize(frames, 0.0); r.resize(frames, 0.0); }   // a device breaking its block size: once
         }
         if self.silence.len() < frames { self.silence.resize(frames, 0.0); }
+        self.read_input(frames);
         for i in 0..self.procs.len() {
             self.events(i);
             let (l, r) = &mut self.last[i];
             let (l, r) = (&mut l[..frames], &mut r[..frames]);
-            if let Err(e) = self.procs[i].process(l, r, &self.ev) {
+            // Its input ports: exactly as many as it declares (nih-plug's
+            // decks read their main input in place), the first fed from the
+            // device's input if the deck has `input = [a, b]`.
+            let z = &self.silence[..frames];
+            let mut ins: [[&[f32]; 2]; clap_host::MAX_INPUTS] = [[z, z]; clap_host::MAX_INPUTS];
+            let di = self.deck_in[i];
+            if di.from.is_some() && self.input.is_some() {
+                ins[0] = [&self.in_bufs[i].0[..frames], &self.in_bufs[i].1[..frames]];
+            }
+            let ports = di.ports.min(clap_host::MAX_INPUTS);
+            if let Err(e) = self.procs[i].process_with_inputs(&ins[..ports], l, r, &self.ev) {
                 log::error!("engine: deck {i}: {e:#}");
                 l.fill(0.0);
                 r.fill(0.0);

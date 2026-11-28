@@ -53,6 +53,10 @@ pub struct Config {
     pub display: bool,
     #[serde(rename = "deck", default)]
     pub decks: Vec<DeckCfg>,
+    /// `overdeck render` only: a WAV played as the device's input (its
+    /// channels are the input channels `input = [a, b]` picks from), so a
+    /// test can feed a deck timecode without an interface.
+    pub render_input: Option<String>,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
     /// A mixer plugin the decks feed (none: each deck goes to its own `out`).
@@ -112,6 +116,11 @@ pub struct DeckCfg {
     pub out: Option<[usize; 2]>,
     #[serde(default = "one")]
     pub gain: f32,
+    /// Device input channels (0-based, left and right) for the deck's audio
+    /// input port: a DVS deck's timecode (a CDJ-1000 with a control CD, a
+    /// turntable), or a real player's line out.  `input = [2, 3]` is inputs
+    /// 3/4.  Decks without one get silence on their input ports.
+    pub input: Option<[usize; 2]>,
     /// Effect plugins after the deck, in order, before it reaches the
     /// mixer (its channel's inserts): `fx = ["~/.clap/Delay.clap"]`, or
     /// `fx = [{ plugin = "…", id = "…", set = { Mix = 30 } }]` to pick a
@@ -219,6 +228,11 @@ impl Config {
     /// A deck's route to the device, if it has one.
     pub fn deck_out(&self, d: &DeckCfg) -> Option<[usize; 2]> {
         d.out.or(if self.mixer.is_none() { Some([0, 1]) } else { None })
+    }
+
+    /// Input channels the decks read (0: no input stream).
+    pub fn input_channels(&self) -> usize {
+        self.decks.iter().filter_map(|d| d.input).flatten().max().map_or(0, |m| m + 1)
     }
 
     /// Device channels the decks and mixer need.

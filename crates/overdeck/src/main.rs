@@ -15,6 +15,7 @@ mod clock;
 mod config;
 mod deck;
 mod engine;
+mod input;
 mod panel;
 
 use anyhow::{bail, Context, Result};
@@ -187,7 +188,9 @@ fn engine(cfg: &Config, h: &mut Host) -> (Engine, Sender, Vec<rtrb::Consumer<eng
     });
     let (clock, shared) = clock::Clock::new(&cfg.clock, cfg.sample_rate);
     h.clock = Some(shared);
-    Engine::new(clock, procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate)
+    let (mut eng, tx, bands) = Engine::new(clock, procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate);
+    eng.set_deck_inputs(input::deck_inputs(cfg, h.decks.iter().map(|d| d.inst.input_ports())));
+    (eng, tx, bands)
 }
 
 /// One `[[automate]]`, resolved to a plugin and a parameter.
@@ -378,6 +381,7 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let mut h = host(cfg)?;
     let mut autos = automation(cfg, &h)?;
     let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
+    let _input = input::open_live(cfg, &mut eng)?;   // decks with `input`: kept until the output stops
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let sc = cpal::StreamConfig {
         channels: eng.channels() as u16,
@@ -407,6 +411,7 @@ fn render(cfg: &Config, secs: f64, dir: &Path) -> Result<()> {
     let mut h = host(cfg)?;
     let mut autos = automation(cfg, &h)?;
     let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
+    input::open_file(cfg, &mut eng)?;
     let done = Arc::new(AtomicBool::new(false));
     let (rate, block, n) = (cfg.sample_rate, cfg.block as usize, h.decks.len());
     let total = (secs * f64::from(rate)) as usize;

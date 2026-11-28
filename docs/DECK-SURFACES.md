@@ -62,12 +62,12 @@ they all reach the slot.
 
 ## What has to be built, in order
 
-1. **Audio inputs in the engine** (plans/05 step 2): `[[deck]] input =
+1. **Built (2026-11-28): audio inputs in the engine** (plans/05 step 2): `[[deck]] input =
    [a, b]` picks two input channels of the output device, so they share the
    output's clock and need no resampling. The engine feeds them to the slot's
    main input port. `clap-host` already passes input ports
    (`process_with_inputs`).
-2. **A main input on freedj's plugin, and DVS reading it.** Today the plugin
+2. **Built (freedj 0fb18e8): a main input on freedj's plugin, and DVS reading it.** Today the plugin
    has no main input (`main_input_channels: None`) and DVS opens a cpal input
    itself. Hosted, DVS must decode the plugin's input port instead, so the
    host owns the device and each slot gets its own pair.
@@ -85,6 +85,16 @@ they all reach the slot.
    emulator's socket), then one real CDJ-3000 against Overdeck.
 8. **FOLLOW audio and takeover:** the player's line in on its slot's mixer
    channel, then the in-place takeover above.
+
+## Latency (from the bench, plans/11 test 1)
+
+Overdeck's callback is not the limit (4 decks + mixer: 3 % p50, 14 % p99
+of a 256-frame block). freedj's plugin is: it plays from its own ring
+(8192 samples ≈ 85 ms, kept about 3/4 full) and scrubs 50 ms ahead, so
+hand to ear on a jog or a timecode record is 50–64 ms whatever the host's
+block. Scratching wants about 10 ms: shrink the ring when hosted, or run
+the processor in the host's callback (`AudioOut::runs_processor`). That
+is the next DVS step, before a CDJ-1000 feels right.
 
 ## Open questions
 

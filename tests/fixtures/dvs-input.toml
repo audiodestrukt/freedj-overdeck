@@ -1,0 +1,19 @@
+# Two freedj decks with DVS on (OPENDECK_DVS=rel, from the test), the same
+# track, no mixer.  Deck A reads the device's inputs 1/2, where
+# `render_input` plays a timecode record turning at 33: the record plays
+# deck A.  Deck B has no `input`: silence on its input port, so it never
+# moves.  Nobody presses PLAY.
+sample_rate  = 48000
+block        = 256
+render_input = "TIMECODE"
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+input  = [0, 1]
+out    = [0, 1]
+
+[[deck]]
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+out    = [2, 3]

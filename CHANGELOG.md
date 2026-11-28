@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- Audio inputs for decks: `input = [a, b]` on a `[[deck]]` feeds those
+  device input channels to the deck's audio input port. The input is
+  opened on the output device where it has one, so the two share a clock.
+  With freedj's MENU → DVS on, a timecode CD or record on that pair plays
+  the deck: a CDJ-1000 with a control CD, or a turntable, drives a deck in
+  Overdeck (docs/DECK-SURFACES.md). Every deck now gets exactly as many
+  input ports as it declares, silent unless fed. `render_input` plays a
+  WAV as the input for `overdeck render`. End-to-end test
+  (`tests/dvs.rs`): a synthetic record on deck A's input plays deck A; deck
+  B, with no input, stays still.
 - The host's clock (`[clock]`). Every plugin gets a CLAP transport each
   block: tempo, beat, bar and play state. Before this it got none, so a
   drum machine or a synced effect had no tempo to follow. The clock runs
