@@ -124,6 +124,12 @@ fn midi_learn_from_the_screen_binds_the_next_knob_moved() {
     std::thread::spawn(move || { let mut l = String::new(); while r.read_line(&mut l).is_ok_and(|n| n > 0) { if let Ok(v) = serde_json::from_str(&l) { let _ = tx.send(v); } l.clear(); } });
     let params = rx.iter().find(|v| v["kind"] == "params").unwrap();
     let id = params["params"].as_array().unwrap().iter().find(|p| p["name"] == "A Fader").unwrap()["id"].as_u64().unwrap();
+    // Asked, then cancelled (right-click again): a knob moved now isn't learned.
+    writeln!(w, "{}", serde_json::json!({ "learn": id })).unwrap();
+    writeln!(w, "{}", serde_json::json!({ "unlearn": true })).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    port.send(&[0xb4, 30, 64]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     writeln!(w, "{}", serde_json::json!({ "learn": id })).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     port.send(&[0xb3, 21, 127]).unwrap();   // CC 21 on channel 4, at the top (where the fader is)

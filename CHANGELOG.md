@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Added
+- The guide (`docs/guide/`): getting started, the configuration reference,
+  the screen, MIDI and OSC, and the panel protocol.
 - MIDI and OSC control. `[[midi]]` maps a controller's CCs, notes and
   pitch bend to any parameter (mixer, inserts, decks), with soft takeover,
   and to deck controls (PLAY toggles, CUE and jog touch held, relative
@@ -86,6 +88,9 @@
 - `[[automate]]` can set a choice parameter (an enum) by its index.
 
 ### Fixed
+- Cancelling MIDI learn (right-clicking the control again) now reaches the
+  host (`{"unlearn":true}`). Before, the screen cleared the outline but the
+  host still bound the next knob moved.
 - Overdeck gives a plugin exactly as many audio inputs as it declares,
   padding the unused ones with silence. nih-plug plugins read their aux
   ports past the count the host passes, so a mixer fed by fewer decks

@@ -35,7 +35,8 @@ impl Controls {
         let mut st = state.lock().unwrap();
         if resp.secondary_clicked() {
             st.learning = if st.learning == Some(id) { None } else { Some(id) };
-            if st.learning.is_some() { let _ = writeln!(out, "{}", serde_json::json!({ "learn": id })); }
+            let msg = if st.learning.is_some() { serde_json::json!({ "learn": id }) } else { serde_json::json!({ "unlearn": true }) };
+            let _ = writeln!(out, "{msg}");
         }
         if st.learning == Some(id) {
             ui.painter().rect_stroke(rect.expand(3.0), 6.0, Stroke::new(2.0, CUE));

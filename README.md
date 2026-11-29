@@ -6,6 +6,8 @@ the hardware (jogs, keys, panels, screens), and talks to the decks in one
 small protocol, ODP. The aim is a Raspberry Pi 5 that is a two- or four-deck
 product depending on its config, and the same decks in a DAW.
 
+**[The guide](docs/guide/README.md)** covers using it: getting started (CI zips or a build), every config key, the screen, MIDI and OSC, and the panel protocol.
+
 [docs/plans/](docs/plans/README.md) has every direction written up as a plan (the mixer, the clock, plugin decks, real decks, screens, library and streaming, stems, the host, announcing), with what's built and what's open. See [docs/BOOTH-HOST.md](docs/BOOTH-HOST.md) for what it is for (the booth's host; stems for every deck: the CDJ as a controller for live stems, following for booths we don't control), [docs/ALL-IN-ONE.md](docs/ALL-IN-ONE.md) for packaging it as an all-in-one product (Anima, our own Pi box), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design:
 - why the host owns every bus;
 - ODP and its transports;

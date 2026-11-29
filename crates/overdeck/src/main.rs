@@ -334,7 +334,10 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
             for c in cmds.drain(..) {
                 match c {
                     panel::Cmd::Tempo(bpm) => if let Some(c) = &h.clock { c.set_tempo(bpm) },
-                    panel::Cmd::Learn(id) => { log::info!("midi: learn: move a control for parameter {id}"); remote.learning = Some(id) }
+                    panel::Cmd::Learn(id) => {
+                        match id { Some(id) => log::info!("midi: learn: move a control for parameter {id}"), None => log::info!("midi: learn cancelled") }
+                        remote.learning = id;
+                    }
                     panel::Cmd::Set(id, value) => tx.send(h.decks.len(), clap_host::ParamEvent { frame: 0, id, value }),
                     panel::Cmd::Deck(d, control) => if let Some(deck) = h.decks.get_mut(d as usize) {
                         log::info!("overdeck: screen: deck {d} {control:?}");
