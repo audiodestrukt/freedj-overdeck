@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- A Pi build: `tools/pi/build.sh` cross-compiles Overdeck and the freedj
+  plugin for a 64-bit Pi, in a container. Under emulation, the click renders
+  through the mixer and the freedj plugin loads; not run on a Pi yet.
 - The guide (`docs/guide/`): getting started, the configuration reference,
   the screen, MIDI and OSC, and the panel protocol.
 - MIDI and OSC control. `[[midi]]` maps a controller's CCs, notes and

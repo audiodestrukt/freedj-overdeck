@@ -149,8 +149,8 @@ If you get NOT CLEAN, try a bigger block with `--block 512`.
 overdeck render my-set.toml --seconds 30 --out out/
 ```
 
-This runs the same set, faster than real time with no sound card, and
-writes `out/mix.wav` plus a `deckN.wav` for each deck. Scripted `[[step]]`
+This runs the same set in real time (30 seconds takes 30 seconds), with no
+sound card, and writes `out/mix.wav` plus a `deckN.wav` for each deck. Scripted `[[step]]`
 and `[[automate]]` entries happen on time. This is how the end-to-end tests
 work, and it's a good way to check a config before taking it out.
 
