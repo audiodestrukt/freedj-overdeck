@@ -19,6 +19,8 @@ inputs) 1 and 2.
 | `display` | `false` | Decks draw into the screen instead of opening their own windows. `--aio` turns it on and `--windows` turns it off |
 | `dock` | `false` | Put the decks' own windows side by side. A stopgap, for when `display` is off |
 | `render_input` | none | `render` only: a WAV that stands in for the device's input, so a test can feed a deck timecode |
+| `net_input` | none | the input from the network instead of a sound card: an RTP L24 stereo 48 kHz stream (AES67's format) on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`; its channels are inputs 0 and 1. Resampled to the output's clock. See `demos/xdj-network.toml` |
+| `net_latency_ms` | 60 | how much of the network input is queued against its jitter |
 
 ## `[[deck]]`, once per deck
 
@@ -32,7 +34,7 @@ Decks are numbered from 0 in the order they appear.
 | `follow` | none | `1`–`6`: mirror that Pro DJ Link player instead of playing (freedj's FOLLOW mode). `track` is then ignored |
 | `out` | `[0, 1]` with no mixer, else none | Device channels (left, right) for the deck's own output. With a mixer, a deck only feeds the mixer unless you set this |
 | `gain` | `1.0` | Linear gain on the deck's output |
-| `input` | none | Device input channels for the deck's audio input: DVS timecode, or a real player's line out. Decks without one get silence |
+| `input` | none | Device input channels for the deck's audio input: DVS timecode, or a real player's line out. Decks without one get silence. A `follow` deck plays its input on its channel: the real player it mirrors |
 | `fx` | `[]` | Insert effects, in order, before the mixer (see below) |
 
 ### `fx`, a deck's inserts

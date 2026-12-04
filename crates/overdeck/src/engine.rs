@@ -37,6 +37,8 @@ pub enum Input {
     Live { rx: rtrb::Consumer<f32>, channels: usize },
     /// `overdeck render`: a file, looped.
     File { samples: Vec<f32>, channels: usize, pos: usize },
+    /// `net_input`: an RTP stream, resampled to this clock (`net_in.rs`).
+    Net(crate::net_in::Receiver),
 }
 
 /// A deck's audio input ports: how many it declares (it gets exactly that
@@ -45,6 +47,9 @@ pub enum Input {
 pub struct DeckInput {
     pub ports: usize,
     pub from: Option<[usize; 2]>,
+    /// Heard on the deck's channel too: a FOLLOW deck's input is the real
+    /// player it mirrors (the deck itself plays nothing).
+    pub play: bool,
 }
 
 /// Each deck's low / mid / high level, a column per ~10 ms: the screen's
@@ -180,7 +185,7 @@ impl Engine {
 
     /// The device's input (main thread, before the engine starts).
     pub fn set_input(&mut self, input: Input, max_block: usize) {
-        let ch = match &input { Input::Live { channels, .. } | Input::File { channels, .. } => *channels };
+        let ch = match &input { Input::Live { channels, .. } | Input::File { channels, .. } => *channels, Input::Net(_) => 2 };
         self.in_block = vec![0.0; max_block * ch];
         self.input = Some(input);
     }
@@ -191,7 +196,7 @@ impl Engine {
     /// oldest, so the input's latency stays bounded.
     fn read_input(&mut self, frames: usize) {
         let Some(input) = &mut self.input else { return };
-        let ch = match input { Input::Live { channels, .. } | Input::File { channels, .. } => (*channels).max(1) };
+        let ch = match input { Input::Live { channels, .. } | Input::File { channels, .. } => (*channels).max(1), Input::Net(_) => 2 };
         let want = frames * ch;
         if self.in_block.len() < want { self.in_block.resize(want, 0.0); }   // a device breaking its block size: once
         let blk = &mut self.in_block[..want];
@@ -212,6 +217,7 @@ impl Engine {
                 }
                 blk[got..].fill(0.0);
             }
+            Input::Net(r) => r.pull(blk, frames),
             Input::File { samples, pos, .. } => {
                 for v in blk.iter_mut() {
                     *v = if samples.is_empty() { 0.0 } else { let x = samples[*pos]; *pos = (*pos + 1) % samples.len(); x };
@@ -285,6 +291,10 @@ impl Engine {
                     l.copy_from_slice(&self.scratch.0[..frames]);   // bypass it
                     r.copy_from_slice(&self.scratch.1[..frames]);
                 }
+            }
+            if di.play && self.input.is_some() {
+                let (il, ir) = &self.in_bufs[i];
+                for f in 0..frames { l[f] += il[f]; r[f] += ir[f]; }
             }
             if let Some(route) = &self.routes[i] { add(out, self.channels, route, l, r); }
             let (m, tx) = &mut self.meters[i];

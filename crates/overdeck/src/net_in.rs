@@ -1,0 +1,261 @@
+//! Network audio in (`net_input = "0.0.0.0:5004"`): an RTP L24 stereo
+//! stream at 48 kHz, as AES67 senders send it (a real player's audio over
+//! the network; freedj-xdj's `aes67` command on an XDJ-1000MK2).  It feeds
+//! the same input channels a sound card's would: `input = [0, 1]`.
+//!
+//! The sender runs on its own clock (the player's DAC) and its packets
+//! arrive in bursts, so a socket thread queues the frames and the audio
+//! callback reads them through a small resampler whose ratio follows the
+//! queue: a queue above the target means the sender is fast, and the
+//! ratio rises a few ppm until it settles.  Cubic (Hermite) interpolation
+//! at a ratio within ±0.2 % of 1 is inaudible.  A gap in the RTP
+//! timestamps (lost packets) is filled with silence so the timing holds;
+//! a queue run dry refills to the target before it plays again.
+
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// Counters for the log: packets, frames lost, underruns.
+#[derive(Default)]
+pub struct Stats {
+    pub packets: AtomicU64,
+    pub lost: AtomicU64,
+    pub underruns: AtomicU64,
+}
+
+/// The audio side: frames out at the engine's clock.
+pub struct Receiver {
+    rx: rtrb::Consumer<f32>,
+    target: f64,          // frames queued to aim for
+    fill: f64,            // the queue, smoothed
+    ratio: f64,           // input frames per output frame
+    frac: f64,
+    hist: [[f32; 2]; 4],  // the last four input frames, oldest first
+    playing: bool,
+    pub stats: Arc<Stats>,
+}
+
+/// L24 big-endian to f32.
+fn l24(b: &[u8]) -> f32 {
+    let v = ((b[0] as i32) << 24 | (b[1] as i32) << 16 | (b[2] as i32) << 8) >> 8;
+    v as f32 / 8_388_608.0
+}
+
+/// One RTP packet's payload into the queue; `next_ts` is the timestamp
+/// expected next (None: the first packet).  Gaps up to 100 ms are filled
+/// with silence; packets from before `next_ts` (late or repeated) skipped.
+pub fn push_packet(p: &[u8], next_ts: &mut Option<u32>, tx: &mut rtrb::Producer<f32>, stats: &Stats) {
+    if p.len() < 12 || p[0] >> 6 != 2 { return; }
+    let cc = (p[0] & 0x0F) as usize;
+    let mut off = 12 + 4 * cc;
+    if p[0] & 0x10 != 0 {                                    // a header extension
+        if p.len() < off + 4 { return; }
+        off += 4 + 4 * u16::from_be_bytes([p[off + 2], p[off + 3]]) as usize;
+    }
+    let mut end = p.len();
+    if p[0] & 0x20 != 0 { end = end.saturating_sub(*p.last().unwrap() as usize); }   // padding
+    if end <= off { return; }
+    let pay = &p[off..end];
+    let frames = pay.len() / 6;
+    let ts = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+    if let Some(n) = *next_ts {
+        let d = ts.wrapping_sub(n) as i32;
+        if d < 0 { return; }                                 // late or repeated
+        if d > 0 && d <= 4800 {
+            stats.lost.fetch_add(d as u64, Ordering::Relaxed);
+            for _ in 0..d * 2 { let _ = tx.push(0.0); }
+        }
+    }
+    *next_ts = Some(ts.wrapping_add(frames as u32));
+    stats.packets.fetch_add(1, Ordering::Relaxed);
+    for f in pay.chunks_exact(6) {
+        if tx.slots() < 2 { break; }                         // a full queue: the reader is gone or far behind
+        let _ = tx.push(l24(&f[0..3]));
+        let _ = tx.push(l24(&f[3..6]));
+    }
+}
+
+impl Receiver {
+    /// A receiver aiming for `latency_ms` queued, at `rate` Hz.
+    pub fn new(rx: rtrb::Consumer<f32>, rate: u32, latency_ms: f64, stats: Arc<Stats>) -> Receiver {
+        let target = rate as f64 * latency_ms / 1000.0;
+        Receiver { rx, target, fill: target, ratio: 1.0, frac: 0.0, hist: [[0.0; 2]; 4], playing: false, stats }
+    }
+
+    pub fn ratio(&self) -> f64 { self.ratio }
+
+    fn queued(&self) -> usize { self.rx.slots() / 2 }
+
+    fn next_frame(&mut self) -> Option<[f32; 2]> {
+        if self.rx.slots() < 2 { return None; }
+        Some([self.rx.pop().unwrap(), self.rx.pop().unwrap()])
+    }
+
+    /// `frames` stereo frames into `out`, interleaved 2 wide.
+    pub fn pull(&mut self, out: &mut [f32], frames: usize) {
+        let q = self.queued() as f64;
+        if !self.playing {
+            if q < self.target { out[..frames * 2].fill(0.0); return; }
+            self.playing = true;
+            self.fill = q;
+            self.ratio = 1.0;
+        }
+        // Far too much queued (the reader stalled): drop to the target.
+        if q > self.target * 4.0 + 4800.0 {
+            let drop = (q - self.target) as usize * 2;
+            if let Ok(c) = self.rx.read_chunk(drop) { c.commit_all(); }
+            self.fill = self.target;
+        }
+        // The ratio: the smoothed queue against the target, ~±1000 ppm at most.
+        self.fill += (self.queued() as f64 - self.fill) * 0.02;
+        let err = (self.fill - self.target) / self.target;
+        self.ratio = 1.0 + (err * 2e-3).clamp(-2e-3, 2e-3);
+        for f in 0..frames {
+            while self.frac >= 1.0 {
+                match self.next_frame() {
+                    Some(x) => { self.hist.rotate_left(1); self.hist[3] = x; self.frac -= 1.0; }
+                    None => {
+                        self.stats.underruns.fetch_add(1, Ordering::Relaxed);
+                        self.playing = false;
+                        out[f * 2..frames * 2].fill(0.0);
+                        return;
+                    }
+                }
+            }
+            let t = self.frac as f32;
+            for c in 0..2 {
+                // Catmull-Rom between hist[1] and hist[2].
+                let (y0, y1, y2, y3) = (self.hist[0][c], self.hist[1][c], self.hist[2][c], self.hist[3][c]);
+                let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+                let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+                let cc = -0.5 * y0 + 0.5 * y2;
+                out[f * 2 + c] = ((a * t + b) * t + cc) * t + y1;
+            }
+            self.frac += self.ratio;
+        }
+    }
+}
+
+/// Bind `addr` ("0.0.0.0:5004", or a multicast group "239.69.0.1:5004")
+/// and start the socket thread.  The engine pulls from the result.
+pub fn open(addr: &str, rate: u32, latency_ms: f64) -> anyhow::Result<Receiver> {
+    let a: SocketAddrV4 = addr.parse().map_err(|e| anyhow::anyhow!("net_input {addr:?}: {e}"))?;
+    let sock = if a.ip().is_multicast() {
+        let s = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, a.port()))?;
+        s.join_multicast_v4(a.ip(), &Ipv4Addr::UNSPECIFIED)?;
+        s
+    } else {
+        UdpSocket::bind(a)?
+    };
+    if rate != 48_000 { log::warn!("net_input: the stream is 48 kHz, the engine {rate} Hz: the pitch will be off"); }
+    let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(48_000 * 2);   // a second
+    let stats = Arc::new(Stats::default());
+    let st = Arc::clone(&stats);
+    std::thread::Builder::new().name("overdeck-net-in".into()).spawn(move || {
+        let mut buf = [0u8; 2048];
+        let mut next_ts = None;
+        let mut last_log = std::time::Instant::now();
+        let mut logged = (0u64, 0u64, 0u64);
+        loop {
+            match sock.recv_from(&mut buf) {
+                Ok((n, from)) => {
+                    if next_ts.is_none() { log::info!("net_input: RTP from {from}"); }
+                    push_packet(&buf[..n], &mut next_ts, &mut tx, &st);
+                }
+                Err(e) => { log::error!("net_input: {e}"); return; }
+            }
+            if last_log.elapsed().as_secs() >= 10 {
+                last_log = std::time::Instant::now();
+                let now = (st.packets.load(Ordering::Relaxed), st.lost.load(Ordering::Relaxed), st.underruns.load(Ordering::Relaxed));
+                if now.1 != logged.1 || now.2 != logged.2 {
+                    log::warn!("net_input: {} packets, {} frames lost, {} underruns so far", now.0, now.1, now.2);
+                }
+                logged = now;
+            }
+        }
+    })?;
+    log::info!("overdeck: network input on {addr} (RTP L24/48000/2), {latency_ms} ms queued");
+    Ok(Receiver::new(rx, rate, latency_ms, stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(seq: u16, ts: u32, samples: &[f32]) -> Vec<u8> {
+        let mut p = vec![0x80, 96];
+        p.extend(seq.to_be_bytes());
+        p.extend(ts.to_be_bytes());
+        p.extend([0, 0, 0, 1]);
+        for &s in samples {
+            let v = (s * 8_388_607.0) as i32;
+            p.extend([(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        }
+        p
+    }
+
+    /// A sender `ppm` fast, in 4 ms packets sent in bursts every ~25 ms, a
+    /// reader pulling 256-frame blocks at 48 kHz: after it settles, no
+    /// underruns, the ratio within a few ppm of the sender's, and a clean sine.
+    fn run(ppm: f64, lose_every: usize) -> (Stats, f64, f32, usize) {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(48_000 * 2);
+        let stats = Arc::new(Stats::default());
+        let mut r = Receiver::new(rx, 48_000, 40.0, Arc::clone(&stats));
+        let sender_rate = 48_000.0 * (1.0 + ppm * 1e-6);
+        let (mut sent, mut seq, mut next_ts) = (0u32, 0u16, None);
+        let mut out = vec![0.0; 512];
+        let mut tail: Vec<f32> = Vec::new();
+        let blocks = 48_000 * 60 / 256;                       // a minute
+        for b in 0..blocks {
+            let t = (b + 1) as f64 * 256.0 / 48_000.0;
+            // Sender: whole bursts every 25 ms of its own time.
+            let due = ((t * sender_rate / 1200.0).floor() * 1200.0) as u32;
+            while sent + 192 <= due {
+                let s: Vec<f32> = (0..192).flat_map(|i| { let x = (2.0 * std::f64::consts::PI * 1000.0 * (sent + i) as f64 / 48_000.0).sin() as f32 * 0.5; [x, x] }).collect();
+                if lose_every == 0 || seq as usize % lose_every != 7 {
+                    push_packet(&packet(seq, sent, &s), &mut next_ts, &mut tx, &stats);
+                }
+                sent += 192; seq = seq.wrapping_add(1);
+            }
+            r.pull(&mut out, 256);
+            if b > blocks - 200 { tail.extend(out.iter().step_by(2)); }
+        }
+        // A click shows as a jump in the sine's second difference (x[n-1] + x[n+1] = 2 cos(w) x[n]).
+        let k = (2.0 * std::f32::consts::PI * 1000.0 / 48_000.0).cos();
+        let worst = tail.windows(3).map(|w| (w[0] + w[2] - 2.0 * k * w[1]).abs()).fold(0.0f32, f32::max);
+        let s = Stats { packets: AtomicU64::new(stats.packets.load(Ordering::Relaxed)), lost: AtomicU64::new(stats.lost.load(Ordering::Relaxed)), underruns: AtomicU64::new(stats.underruns.load(Ordering::Relaxed)) };
+        (s, r.ratio(), worst, r.queued())
+    }
+
+    #[test]
+    fn follows_a_fast_sender_without_underruns() {
+        let (s, ratio, worst, q) = run(300.0, 0);
+        assert!(s.underruns.load(Ordering::Relaxed) <= 1, "underruns {}", s.underruns.load(Ordering::Relaxed));
+        assert!((ratio - 1.0003).abs() < 50e-6, "ratio {ratio}");
+        assert!(worst < 0.01, "a click: {worst}");
+        assert!(q > 480 && q < 4800, "queue {q}");
+    }
+
+    #[test]
+    fn follows_a_slow_sender_without_underruns() {
+        let (s, ratio, worst, _) = run(-300.0, 0);
+        assert!(s.underruns.load(Ordering::Relaxed) <= 1, "underruns {}", s.underruns.load(Ordering::Relaxed));
+        assert!((ratio - 0.9997).abs() < 50e-6, "ratio {ratio}");
+        assert!(worst < 0.01, "a click: {worst}");
+    }
+
+    #[test]
+    fn a_lost_packet_is_silence_in_its_place() {
+        let (s, _, _, _) = run(0.0, 500);
+        assert!(s.lost.load(Ordering::Relaxed) >= 192 * 10, "lost {}", s.lost.load(Ordering::Relaxed));
+        assert!(s.underruns.load(Ordering::Relaxed) <= 1);
+    }
+
+    #[test]
+    fn l24_decodes_full_scale_and_sign() {
+        assert_eq!(l24(&[0x80, 0, 0]), -1.0);
+        assert!((l24(&[0x7F, 0xFF, 0xFF]) - 1.0).abs() < 1e-6);
+        assert_eq!(l24(&[0, 0, 0]), 0.0);
+    }
+}

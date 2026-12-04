@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 /// Each deck's input ports (as many as its plugin declares) and what feeds
 /// the first.
 pub fn deck_inputs(cfg: &Config, ports: impl Iterator<Item = usize>) -> Vec<DeckInput> {
-    cfg.decks.iter().zip(ports).map(|(d, ports)| DeckInput { ports, from: d.input }).collect()
+    cfg.decks.iter().zip(ports).map(|(d, ports)| DeckInput { ports, from: d.input, play: d.input.is_some() && d.follow.is_some_and(|n| n > 0) }).collect()
 }
 
 /// `overdeck run`: open the input stream if any deck reads one.  Keep the
@@ -19,6 +19,12 @@ pub fn open_live(cfg: &Config, eng: &mut Engine) -> Result<Option<cpal::Stream>>
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let need = cfg.input_channels();
     if need == 0 { return Ok(None); }
+    if let Some(addr) = &cfg.net_input {
+        if need > 2 { log::warn!("net_input carries 2 channels; decks read up to {need}"); }
+        let r = crate::net_in::open(addr, cfg.sample_rate, cfg.net_latency_ms)?;
+        eng.set_input(Input::Net(r), cfg.block as usize * 4);
+        return Ok(None);
+    }
     let host = cpal::default_host();
     let out_name = host.default_output_device().and_then(|d| d.name().ok());
     // The output's own device first (one clock), else the default input.

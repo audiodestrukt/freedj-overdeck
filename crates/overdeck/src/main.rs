@@ -18,6 +18,7 @@ mod remote;
 mod deck;
 mod engine;
 mod input;
+mod net_in;
 mod panel;
 mod levels;
 mod stats;

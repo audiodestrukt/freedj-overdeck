@@ -1,0 +1,34 @@
+# A real player over the network beside a freedj deck, through the mixer.
+#   overdeck run demos/xdj-network.toml
+# Deck B mirrors Link player 2 (its waveform and playhead, FOLLOW) and plays
+# the player's own audio, sent over the network as RTP L24 (AES67's format).
+# On an XDJ-1000MK2 running freedj-xdj, start the stream to this machine:
+#   python3 host/xdj_freedj.py aes67 <this machine's IP>
+# and let UDP 5004 in (Linux: sudo ufw allow 5004/udp; macOS: allow
+# overdeck when the firewall asks).  Set TRACK_A below.
+sample_rate = 48000            # the stream's rate: keep 48000
+block = 512
+dock = true
+panel = true
+net_input = "0.0.0.0:5004"     # or a multicast group, "239.69.0.1:5004"
+net_latency_ms = 60            # queued against the network's jitter
+
+[[deck]]                       # A: a freedj deck
+plugin = "~/.clap/OpenDeck.clap"
+track  = "TRACK_A"
+
+[[deck]]                       # B: the real player
+plugin = "~/.clap/OpenDeck.clap"
+follow = 2
+input  = [0, 1]
+
+[mixer]
+plugin = "target/release/liboverdeck_mixer.so"   # macOS: ~/.clap/OverdeckMixer.clap
+inputs = [0, 1]
+out    = [0, 1]
+
+[[automate]]                   # both heard
+at = 0.0
+target = "mixer"
+param = "Crossfader"
+value = 0.5

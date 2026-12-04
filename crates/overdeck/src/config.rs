@@ -57,6 +57,16 @@ pub struct Config {
     /// channels are the input channels `input = [a, b]` picks from), so a
     /// test can feed a deck timecode without an interface.
     pub render_input: Option<String>,
+    /// The input from the network instead of a sound card: an RTP L24
+    /// stereo stream at 48 kHz (AES67's format) on this address,
+    /// "0.0.0.0:5004" or a multicast group "239.69.0.1:5004".  Its two
+    /// channels are input channels 0 and 1, so a deck takes it with
+    /// `input = [0, 1]`: a real player's audio, sent by the player
+    /// (freedj-xdj's `aes67` command on an XDJ-1000MK2).
+    pub net_input: Option<String>,
+    /// How much of the network input to keep queued against its jitter, ms.
+    #[serde(default = "net_latency")]
+    pub net_latency_ms: f64,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
     /// A mixer plugin the decks feed (none: each deck goes to its own `out`).
@@ -175,6 +185,8 @@ impl Target {
 }
 
 fn default_out() -> [usize; 2] { [0, 1] }
+fn net_latency() -> f64 { 60.0 }
+
 fn one() -> f32 { 1.0 }
 
 #[derive(Deserialize, Debug, Clone)]
