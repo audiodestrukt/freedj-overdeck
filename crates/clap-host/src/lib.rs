@@ -58,7 +58,10 @@ pub struct Descriptor {
 /// The library to open for a `.clap`: on macOS a bundle is a directory, its
 /// library at `Contents/MacOS/<name>` (the executable Info.plist names,
 /// conventionally the bundle's own name); elsewhere the file itself.
+/// Always an absolute path: given a bare file name ("Mixer.clap"), dlopen
+/// searches the system's library folders, not the current directory.
 fn library_in(path: &Path) -> PathBuf {
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     if !path.is_dir() { return path.to_owned(); }
     let macos = path.join("Contents/MacOS");
     let named = macos.join(path.file_stem().unwrap_or_default());

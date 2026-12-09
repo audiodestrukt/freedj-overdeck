@@ -1,0 +1,12 @@
+[package]
+name        = "overdeck-handheld"
+description = "Overdeck's screen for a handheld (R36S and kin): SDL straight to the display, driven by the pad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sdl2       = "0.38"
+font8x8    = "0.3"
+serde      = { workspace = true }
+serde_json = { workspace = true }

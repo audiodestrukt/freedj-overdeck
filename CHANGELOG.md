@@ -3,6 +3,17 @@
 ## [Unreleased]
 
 ### Added
+- A screen for handhelds (`crates/handheld`, `overdeck-handheld`): with
+  `screen = "handheld"` the host starts it in place of `overdeck-panel`.
+  It draws with SDL straight to the display (640×480, no desktop needed)
+  and takes the pad: the clock and beat, a card per deck, a strip per
+  channel (fader, EQ, filter, trim, meter) and the master. ◄► picks a
+  channel, L1/R1 a control, ▲▼ or the stick moves it, A plays, B cues,
+  START+SELECT quits. `tools/pi/build.sh` builds it; desktop CI skips it.
+- The zips carry the mixer and the click as VST3 as well as CLAP, and
+  on macOS as Audio Units (AUv2: `aufx OdMx Adst`, `aumu OdCk Adst`).
+  The AUs wrap the CLAPs with clap-wrapper (`tools/au`); CI runs `auval`
+  on both.
 - A Pi build: `tools/pi/build.sh` cross-compiles Overdeck and the freedj
   plugin for a 64-bit Pi, in a container. Under emulation, the click renders
   through the mixer and the freedj plugin loads; not run on a Pi yet.
@@ -91,6 +102,20 @@
 - `[[automate]]` can set a choice parameter (an enum) by its index.
 
 ### Fixed
+- A sound card that refuses the configured block (ALSA on an R36S
+  handheld: `snd_pcm_hw_params_set_buffer_size` failed) no longer stops
+  `overdeck run`. It falls back to the device's own buffer size and renders
+  each callback in pieces no bigger than `block`. CLEAN / NOT CLEAN judges
+  each callback against its own length. A gap now means the
+  device ran dry: waits are summed against the audio each callback asks
+  for, past the first few. The R36S calls back late at times but asks for
+  what it used, and that is no longer counted. `OVERDECK_TRACE_CALLBACKS=N`
+  logs the first N callbacks.
+- A plugin given as a bare file name (`plugin = "Mixer.clap"`) loads from
+  the current directory. Before, dlopen searched the system's library
+  folders for it and failed.
+- The Pi build links libstdc++ statically, so it runs where the system's
+  is older than GCC 12's (EmuELEC 4.7 on an R36S handheld).
 - Cancelling MIDI learn (right-clicking the control again) now reaches the
   host (`{"unlearn":true}`). Before, the screen cleared the outline but the
   host still bound the next knob moved.

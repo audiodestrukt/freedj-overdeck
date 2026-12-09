@@ -3,7 +3,8 @@ name: Build
 # Builds Overdeck on Linux, macOS (Apple Silicon and Intel) and Windows,
 # runs the unit tests, and keeps a zip per platform as a run artifact:
 #   overdeck, overdeck-panel                       the host and its screen
-#   OverdeckMixer.clap, OverdeckClick.clap         the mixer and the click, as CLAP
+#   OverdeckMixer, OverdeckClick                   the mixer and the click, as CLAP and
+#                                                  VST3, and on macOS as Audio Units
 #
 #   every push to main and every pull request      →  build + test + zips (artifacts)
 #   git tag v0.1.0 && git push origin v0.1.0       →  the same, and a GitHub release with the zips
@@ -60,10 +61,11 @@ jobs:
           key: ${{ matrix.name }}
 
       - name: Build
-        run: cargo build --release --workspace --locked
+        # overdeck-handheld (SDL, for handhelds) is built by tools/pi, not here.
+        run: cargo build --release --workspace --locked --exclude overdeck-handheld
 
       - name: Unit tests
-        run: cargo test --release --workspace --locked
+        run: cargo test --release --workspace --locked --exclude overdeck-handheld
 
       - name: Package
         shell: bash
@@ -72,17 +74,26 @@ jobs:
           out="overdeck-${{ matrix.name }}"
           mkdir -p "$out"
           t=target/release
+          # Each plugin is built once and bundled as CLAP and VST3 (nih-plug
+          # exports both entry points from the one library); on macOS also as
+          # an Audio Unit, wrapped by clap-wrapper (tools/au).
           case "${{ runner.os }}" in
             Linux)
               cp $t/overdeck $t/overdeck-panel "$out/"
-              cp $t/liboverdeck_mixer.so "$out/OverdeckMixer.clap"
-              cp $t/liboverdeck_click.so "$out/OverdeckClick.clap"
+              for p in mixer:OverdeckMixer click:OverdeckClick; do
+                lib=$t/liboverdeck_${p%%:*}.so; n=${p#*:}
+                nm -D --defined-only $lib | grep -q clap_entry
+                nm -D --defined-only $lib | grep -q GetPluginFactory
+                cp $lib "$out/$n.clap"
+                mkdir -p "$out/$n.vst3/Contents/x86_64-linux"
+                cp $lib "$out/$n.vst3/Contents/x86_64-linux/$n.so"
+              done
               ;;
             macOS)
               cp $t/overdeck $t/overdeck-panel "$out/"
-              # A CLAP on macOS is a bundle: Contents/MacOS/<name> + Info.plist.
-              bundle() {   # bundle <dylib> <Name> <bundle id>
-                b="$out/$2.clap"
+              # A CLAP or VST3 on macOS is a bundle: Contents/MacOS/<name> + Info.plist.
+              bundle() {   # bundle <dylib> <Name> <bundle id> <clap|vst3>
+                b="$out/$2.$4"
                 mkdir -p "$b/Contents/MacOS"
                 cp "$1" "$b/Contents/MacOS/$2"
                 cat > "$b/Contents/Info.plist" <<EOF
@@ -90,7 +101,7 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>CFBundleExecutable</key><string>$2</string>
-            <key>CFBundleIdentifier</key><string>$3</string>
+            <key>CFBundleIdentifier</key><string>$3.$4</string>
             <key>CFBundleName</key><string>$2</string>
             <key>CFBundlePackageType</key><string>BNDL</string>
             <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -99,14 +110,44 @@ jobs:
                 printf 'BNDL????' > "$b/Contents/PkgInfo"
                 codesign --force --sign - "$b"
               }
-              bundle $t/liboverdeck_mixer.dylib OverdeckMixer com.audiodestrukt.overdeck-mixer
-              bundle $t/liboverdeck_click.dylib OverdeckClick com.audiodestrukt.overdeck-click
+              for p in mixer:OverdeckMixer click:OverdeckClick; do
+                lib=$t/liboverdeck_${p%%:*}.dylib; n=${p#*:}
+                nm -gU $lib | grep -q clap_entry
+                nm -gU $lib | grep -q GetPluginFactory
+                for ext in clap vst3; do
+                  bundle $lib $n com.audiodestrukt.overdeck-${p%%:*} $ext
+                done
+              done
+              # The Audio Units wrap the CLAP bundles just made.
+              cmake -S tools/au -B build/au -DCMAKE_BUILD_TYPE=Release \
+                    -DMIXER_CLAP="$PWD/$out/OverdeckMixer.clap" \
+                    -DCLICK_CLAP="$PWD/$out/OverdeckClick.clap"
+              cmake --build build/au --config Release -j 4
+              for n in OverdeckMixer OverdeckClick; do
+                cp -R build/au/$n.component "$out/"
+                codesign --force --deep --sign - "$out/$n.component"
+              done
+              # auval: install them for this user and validate both.
+              comps=~/Library/Audio/Plug-Ins/Components
+              mkdir -p $comps
+              cp -R "$out"/*.component $comps/
+              killall -9 AudioComponentRegistrar 2>/dev/null || true
+              auval -a | grep -i adst || true
+              auval -v aufx OdMx Adst
+              auval -v aumu OdCk Adst
               codesign --force --sign - "$out/overdeck" "$out/overdeck-panel"
               ;;
             Windows)
               cp $t/overdeck.exe $t/overdeck-panel.exe "$out/"
-              cp $t/overdeck_mixer.dll "$out/OverdeckMixer.clap"
-              cp $t/overdeck_click.dll "$out/OverdeckClick.clap"
+              for p in mixer:OverdeckMixer click:OverdeckClick; do
+                lib=$t/overdeck_${p%%:*}.dll; n=${p#*:}
+                # No dumpbin on PATH here: a string check on the export names.
+                grep -aq clap_entry $lib
+                grep -aq GetPluginFactory $lib
+                cp $lib "$out/$n.clap"
+                mkdir -p "$out/$n.vst3/Contents/x86_64-win"
+                cp $lib "$out/$n.vst3/Contents/x86_64-win/$n.vst3"
+              done
               ;;
           esac
           cp README.md CHANGELOG.md "$out/"

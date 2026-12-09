@@ -19,7 +19,9 @@ also published as GitHub prereleases.
 Each zip has:
 - `overdeck` (the host);
 - `overdeck-panel` (the screen);
-- two plugins, `OverdeckMixer.clap` and `OverdeckClick.clap`;
+- two plugins, the mixer and the click, as CLAP (`OverdeckMixer.clap`,
+  `OverdeckClick.clap`) and VST3 (`.vst3`). The macOS zips also have them
+  as Audio Units (`.component`), for Logic and GarageBand;
 - the demos;
 - the README and CHANGELOG.
 
@@ -29,6 +31,10 @@ block it at first. Clear the quarantine flag once:
 ```sh
 xattr -dr com.apple.quarantine overdeck-macos-arm64
 ```
+
+Overdeck itself loads the `.clap` files. The VST3s and Audio Units are for
+using the mixer and the click in a DAW. Copy them into the usual plugin
+folders: on macOS, `~/Library/Audio/Plug-Ins/VST3` and `…/Components`.
 
 **freedj decks are not in the zip.** Build them from freedj-3000 (`make
 plugin` installs `~/.clap/OpenDeck.clap`), or use any other CLAP

@@ -331,7 +331,7 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
             for (id, what) in remote.learned.drain(..) { p.notify(&serde_json::json!({ "kind": "learned", "id": id, "what": what })); }
             p.poll(h.mixer.as_ref(), h.clock.as_deref(), h.levels.as_deref(), &mut views, &library, &mut cmds);
             // The unit's screen is the app: closing it ends the run.
-            if p.ended && h.screen.as_deref() == Some("aio") { log::info!("overdeck: the screen closed; stopping"); break; }
+            if p.ended && matches!(h.screen.as_deref(), Some("aio" | "handheld")) { log::info!("overdeck: the screen closed; stopping"); break; }
             for c in cmds.drain(..) {
                 match c {
                     panel::Cmd::Tempo(bpm) => if let Some(c) = &h.clock { c.set_tempo(bpm) },
@@ -372,14 +372,17 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
 /// The mixer's panel, if asked for: listen, and start `overdeck-panel`.
 fn start_panel(h: &Host) -> Option<panel::Panel> {
     let aio = h.screen.as_deref() == Some("aio");
+    // A handheld's screen (crates/handheld): SDL straight to the display, no desktop needed.
+    let handheld = h.screen.as_deref() == Some("handheld");
     if !h.panel || (h.mixer.is_none() && !aio) { return None; }
     let p = match panel::Panel::listen() {
         Ok(p) => p,
         Err(e) => { log::warn!("panel: can't listen: {e}"); return None; }
     };
-    let exe = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("overdeck-panel")));
+    let bin = if handheld { "overdeck-handheld" } else { "overdeck-panel" };
+    let exe = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(bin)));
     let mut args = vec![p.path.to_string_lossy().into_owned()];
-    if aio { args.extend(["--screen".into(), "aio".into(), "--decks".into(), h.decks.len().to_string()]); }
+    if aio && !handheld { args.extend(["--screen".into(), "aio".into(), "--decks".into(), h.decks.len().to_string()]); }
     if let Some(s) = &h.screens { args.extend(["--screens".into(), s.template.clone()]); }
     let spawn = |e: std::path::PathBuf| {
         let mut c = std::process::Command::new(e);
@@ -390,7 +393,7 @@ fn start_panel(h: &Host) -> Option<panel::Panel> {
     };
     match exe.map(spawn) {
         Some(Ok(_)) => log::info!("panel: started ({})", p.path.display()),
-        _ => log::warn!("panel: couldn't start overdeck-panel (build it: cargo build --release -p overdeck-panel); connect one to {}", p.path.display()),
+        _ => log::warn!("panel: couldn't start {bin} (build it: cargo build --release -p {bin}); connect one to {}", p.path.display()),
     }
     Some(p)
 }
@@ -422,31 +425,63 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
     let _input = input::open_live(cfg, &mut eng)?;   // decks with `input`: kept until the output stops
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
-    let sc = cpal::StreamConfig {
+    let mut sc = cpal::StreamConfig {
         channels: eng.channels() as u16,
         sample_rate: cpal::SampleRate(cfg.sample_rate),
         buffer_size: cpal::BufferSize::Fixed(cfg.block),
     };
     log::info!("overdeck: {} channels at {} Hz, {}-frame blocks on {}", sc.channels, cfg.sample_rate, cfg.block, device.name().unwrap_or_default());
+    // A device that won't take the block (ALSA on an R36S handheld refuses
+    // a fixed 256) runs at its own buffer size; the callback then renders
+    // in pieces of at most `block`, the most the plugins were started for.
+    let fixed_ok = match device.supported_output_configs() {
+        Ok(mut cs) => cs.any(|c| c.channels() == sc.channels && matches!(c.buffer_size(), cpal::SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&cfg.block))),
+        Err(_) => true,
+    };
+    if !fixed_ok {
+        log::warn!("overdeck: the device won't take {}-frame buffers; using its own size", cfg.block);
+        sc.buffer_size = cpal::BufferSize::Default;
+    }
     let stats = Arc::new(stats::Stats::new(cfg.block, cfg.sample_rate));
-    let (st, st_err) = (Arc::clone(&stats), Arc::clone(&stats));
-    let mut timer = stats::Stats::timer();
-    let (clock_cfg, block, rate) = (cfg.clock.clone(), cfg.block, cfg.sample_rate);
-    let mut said = None;
-    let stream = device.build_output_stream(&sc, move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-        // How long until this block is heard: the clock's beat is for then.
-        let ts = info.timestamp();
-        let reported = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
-        let (latency, from) = clock::output_latency(&clock_cfg, reported, block, rate);
-        if said != Some(from) {
-            // Once, and again if it changes (a log line from the audio thread, rarely).
-            log::info!("audio: output latency {:.1} ms ({from:?}; the device reports {:.1} ms)", latency as f64 / 1000.0, reported as f64 / 1000.0);
-            said = Some(from);
+    let (block, rate) = (cfg.block, cfg.sample_rate);
+    let channels = eng.channels();
+    // The engine waits here until a stream's first callback takes it, so a
+    // stream the device refuses can be built again without losing it.
+    let slot = Arc::new(std::sync::Mutex::new(Some(eng)));
+    let callback = || {
+        let (st, slot, clock_cfg) = (Arc::clone(&stats), Arc::clone(&slot), cfg.clock.clone());
+        let (mut timer, mut said, mut eng) = (stats::Stats::timer(), None, None);
+        move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            if eng.is_none() { eng = slot.try_lock().ok().and_then(|mut e| e.take()); }
+            let Some(eng) = eng.as_mut() else { out.fill(0.0); return };
+            // How long until this block is heard: the clock's beat is for then.
+            let ts = info.timestamp();
+            let reported = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as i64);
+            let (latency, from) = clock::output_latency(&clock_cfg, reported, block, rate);
+            if said != Some(from) {
+                // Once, and again if it changes (a log line from the audio thread, rarely).
+                log::info!("audio: output latency {:.1} ms ({from:?}; the device reports {:.1} ms)", latency as f64 / 1000.0, reported as f64 / 1000.0);
+                said = Some(from);
+            }
+            let t0 = st.begin(&mut timer, latency, out.len() / channels);
+            let mut ahead = 0i64;   // a later piece of this buffer is heard later
+            for piece in out.chunks_mut(block as usize * channels) {
+                eng.render(piece, latency + ahead);
+                ahead += (piece.len() / channels) as i64 * 1_000_000 / i64::from(rate);
+            }
+            st.end(t0);
         }
-        let t0 = st.begin(&mut timer, latency);
-        eng.render(out, latency);
-        st.end(t0);
-    }, move |e| { st_err.error(); log::error!("audio: {e}") }, None)?;
+    };
+    let on_err = || { let st = Arc::clone(&stats); move |e: cpal::StreamError| { st.error(); log::error!("audio: {e}") } };
+    let stream = match device.build_output_stream(&sc, callback(), on_err(), None) {
+        // Some devices list a range and still refuse the size: once more at theirs.
+        Err(e) if !matches!(sc.buffer_size, cpal::BufferSize::Default) => {
+            log::warn!("overdeck: {}-frame buffers refused ({e}); using the device's own size", cfg.block);
+            sc.buffer_size = cpal::BufferSize::Default;
+            device.build_output_stream(&sc, callback(), on_err(), None)?
+        }
+        r => r?,
+    };
     stream.play()?;
     // The latency bench (docs/plans/11-real-deck-tests.md): every 10 s, and at the end.
     let reporting = Arc::new(AtomicBool::new(true));
@@ -468,6 +503,7 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let mut remote = remote::Remote::new(cfg, &h);
     main_loop(&mut h, &mut autos, &mut drivers(cfg)?, &mut tx, &mut bands, &mut remote, &done);
     drop(stream);   // the processors go with the stream, before the instances
+    drop(slot);     // or with this, if no stream ever took them
     reporting.store(false, Ordering::Release);
     let _ = reporter.join();
     let r = stats.read();
