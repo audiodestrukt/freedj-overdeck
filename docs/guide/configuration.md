@@ -15,8 +15,8 @@ inputs) 1 and 2.
 | `sample_rate` | `48000` | Hz |
 | `block` | `256` | Frames per audio block. `run --block N` overrides it |
 | `panel` | `false` | Open the screen (`overdeck-panel`, which has to sit beside the `overdeck` binary) |
-| `screen` | `"mixer"` | `"mixer"` for the mixer panel, `"aio"` for the 1024×600 all-in-one screen. `--aio` sets it |
-| `display` | `false` | Decks draw into the screen instead of opening their own windows. `--aio` turns it on and `--windows` turns it off |
+| `screen` | `"mixer"` | `"mixer"` for the mixer panel, `"aio"` for the 1024×600 all-in-one screen (`--aio` sets it), `"handheld"` for a handheld's 640×480 screen (`overdeck-handheld`; see [A handheld](handheld.md)) |
+| `display` | `false` | Decks draw into the screen instead of opening their own windows. `--aio` turns it on and `--windows` turns it off. On a handheld, it shows each deck's own screen |
 | `dock` | `false` | Put the decks' own windows side by side. A stopgap, for when `display` is off |
 | `render_input` | none | `render` only: a WAV that stands in for the device's input, so a test can feed a deck timecode |
 | `net_input` | none | the input from the network instead of a sound card: an RTP L24 stereo 48 kHz stream (AES67's format) on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`; its channels are inputs 0 and 1. Resampled to the output's clock. See `demos/xdj-network.toml` |
@@ -167,6 +167,7 @@ The config dir is `$OVERDECK_CONFIG_DIR` if that's set. Otherwise it is
 | `aio.toml` | Four decks on the all-in-one screen |
 | `aio-mixer.toml` | The same, through the mixer, with inserts |
 | `aio-link.toml` | Three decks and the click, on Link |
+| `handheld.toml` | One deck on a handheld (R36S), its own screen on the handheld's |
 | `midi-osc.toml` | A controller map and OSC |
 | `bench-2.toml`, `bench-4.toml` | For the latency bench |
 

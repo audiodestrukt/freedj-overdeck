@@ -8,5 +8,6 @@ license.workspace = true
 [dependencies]
 sdl2       = "0.38"
 font8x8    = "0.3"
+overdeck-display = { path = "../display" }
 serde      = { workspace = true }
 serde_json = { workspace = true }

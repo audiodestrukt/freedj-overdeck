@@ -1,0 +1,20 @@
+# One freedj deck through the mixer on a handheld (R36S), with the deck's
+# own screen on the handheld's: see docs/guide/handheld.md.
+#   ./overdeck run handheld.toml      (EmulationStation stopped first)
+# Y switches between the deck and the mixer; A plays, B cues.
+panel   = true
+screen  = "handheld"
+display = true
+block   = 256
+
+[clock]
+bpm = 124
+
+[[deck]]
+plugin = "OpenDeck.clap"
+track  = "track1.mp3"
+
+[mixer]
+plugin = "OverdeckMixer.clap"
+inputs = [0]
+out    = [0, 1]

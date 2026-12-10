@@ -9,6 +9,7 @@ How to use Overdeck as it is today. For why it's built the way it is, see
 | [Getting started](getting-started.md) | Install it from a CI zip or build it. Your first set: decks, the mixer, the screen |
 | [Configuration](configuration.md) | Every key in `overdeck.toml` |
 | [The screen](screen.md) | The mixer panel and the all-in-one screen: tabs, controls, meters, learn |
+| [A handheld](handheld.md) | Overdeck and a freedj deck on an R36S game handheld: build, install, run, the pad |
 | [MIDI and OSC](midi-osc.md) | Controllers, soft takeover, MIDI learn, and the OSC address map |
 | [The panel protocol](panel-protocol.md) | The JSON-lines socket the screen talks over, for writing your own surface |
 

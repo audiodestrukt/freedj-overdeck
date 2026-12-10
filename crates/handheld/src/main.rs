@@ -1,4 +1,4 @@
-//! overdeck-handheld <socket>: Overdeck's screen on a handheld.
+//! overdeck-handheld <socket> [--screens template]: Overdeck's screen on a handheld.
 //!
 //! A handheld (R36S, RK3326, EmuELEC / ArkOS) has no desktop for
 //! `overdeck-panel`'s window, so this draws with SDL straight to the display
@@ -13,8 +13,13 @@
 //!   A              PLAY / pause the channel's deck
 //!   B (held)       CUE
 //!   X              back to its default
+//!   Y              the deck's own screen / the mixer
 //!   START+SELECT   quit (Overdeck stops)
-//! A keyboard works too: arrows, Q / W, Space, C, R, Esc.
+//! A keyboard works too: arrows, Q / W, Space, C, R, D (view), Esc.
+//!
+//! With `--screens` (Overdeck's `display = true`), each deck draws its own
+//! screen into shared memory (the display contract, `overdeck-display`) and
+//! Y shows the picked deck's full width, with its strip under it.
 //!
 //! OVERDECK_SHOT=file.bmp saves the screen OVERDECK_SHOT_AT seconds in
 //! (default 3), then quits.
@@ -175,7 +180,7 @@ const MASTER: [&str; 4] = ["Master", "Crossfader", "Phones", "Cue Mix"];
 const LABELS: [(&str, &str); 10] = [("Fader", "FDR"), ("High", "HI"), ("Mid", "MID"), ("Low", "LOW"), ("Filter", "FLT"),
     ("Trim", "TRM"), ("Master", "MST"), ("Crossfader", "XF"), ("Phones", "PHN"), ("Cue Mix", "CUE")];
 
-struct Ui { col: usize, row: usize, quit: bool }
+struct Ui { col: usize, row: usize, quit: bool, deck_view: bool }
 
 impl Ui {
     fn channels(s: &State) -> usize {
@@ -201,8 +206,49 @@ fn nudge(s: &mut State, out: &mut UnixStream, name: &str, by: Option<f64>) {
     send(out, serde_json::json!({"set": {"id": p.id, "value": v}}));
 }
 
+/// The decks' own screens (the display contract), opened once the host has
+/// made them; the latest frame of each, as a texture.
+struct DeckScreens {
+    template: String,
+    open: Vec<Option<overdeck_display::Screen>>,
+    seen: Vec<u32>,
+    buf: Vec<u8>,
+}
+
+impl DeckScreens {
+    fn screen(&mut self, i: usize) -> Option<&overdeck_display::Screen> {
+        if self.open.len() <= i { self.open.resize_with(i + 1, || None); self.seen.resize(i + 1, u32::MAX); }
+        if self.open[i].is_none() {
+            self.open[i] = overdeck_display::Screen::open(&overdeck_display::Screen::path_for(&self.template, i as u32 + 1)).ok();
+        }
+        self.open[i].as_ref()
+    }
+
+    /// Copy deck `i`'s frame into `tex` if it has a new one.  Whether the
+    /// deck has drawn anything yet.
+    fn update<'a>(&mut self, i: usize, tex: &mut Option<(usize, sdl2::render::Texture<'a>)>, tc: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>) -> bool {
+        if self.screen(i).is_none() { return false; }
+        let (open, seen, buf) = (&self.open, &mut self.seen, &mut self.buf);
+        let Some(scr) = open[i].as_ref() else { return false };
+        if !scr.attached() { return false; }
+        let (w, h) = scr.size();
+        let frame = scr.frame();
+        let other = tex.as_ref().is_none_or(|(d, _)| *d != i);
+        if (frame != seen[i] || other) && scr.read_frame(buf).is_some() {
+            if other || tex.as_ref().is_some_and(|(_, t)| { let q = t.query(); (q.width, q.height) != (w, h) }) {
+                *tex = tc.create_texture_streaming(sdl2::pixels::PixelFormatEnum::RGBA32, w, h).ok().map(|t| (i, t));
+            }
+            if let Some((_, t)) = tex { let _ = t.update(None, buf, w as usize * 4); }
+            seen[i] = frame;
+        }
+        true
+    }
+}
+
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: overdeck-handheld <socket>");
+    let path = std::env::args().nth(1).expect("usage: overdeck-handheld <socket> [--screens template]");
+    let args: Vec<String> = std::env::args().collect();
+    let template = args.iter().position(|a| a == "--screens").and_then(|i| args.get(i + 1)).cloned();
     let stream = UnixStream::connect(&path).unwrap_or_else(|e| panic!("connect {path}: {e}"));
     let mut out = stream.try_clone().expect("socket");
     let state = Arc::new(Mutex::new(State::default()));
@@ -211,6 +257,20 @@ fn main() {
     let sdl = sdl2::init().expect("SDL");
     let video = sdl.video().expect("SDL video");
     let pads = sdl.game_controller().ok();
+    let sticks = sdl.joystick().ok();
+    // The OS's controller database, so the handheld's own pad is known
+    // (EmuELEC's play_joystick is in it; SDL doesn't read it by itself).
+    if let Some(g) = &pads {
+        let files = std::env::var("SDL_GAMECONTROLLERCONFIG_FILE").ok().into_iter().chain([
+            "/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt".to_string(),
+            "/usr/config/SDL-GameControllerDB/gamecontrollerdb.txt".to_string(),
+            "/opt/inttools/gamecontrollerdb.txt".to_string(),
+        ]);
+        for f in files {
+            if let Ok(n) = g.load_mappings(&f) { eprintln!("handheld: {n} pad mappings from {f}"); break; }
+        }
+    }
+    let mut raw: Vec<sdl2::joystick::Joystick> = Vec::new();
     let mut wb = video.window("Overdeck", W, H);
     if std::env::var_os("OVERDECK_FULLSCREEN").is_some() { wb.fullscreen_desktop(); }
     let window = wb.build().expect("window");
@@ -220,12 +280,15 @@ fn main() {
     let _ = c.set_logical_size(W, H);
     sdl.mouse().show_cursor(false);
     let mut events = sdl.event_pump().expect("events");
+    let tc = c.texture_creator();
+    let mut screens = template.map(|template| DeckScreens { template, open: Vec::new(), seen: Vec::new(), buf: Vec::new() });
+    let mut deck_tex: Option<(usize, sdl2::render::Texture)> = None;
     let mut open: HashMap<u32, GameController> = HashMap::new();
 
     let shot = std::env::var("OVERDECK_SHOT").ok();
     let shot_at = std::env::var("OVERDECK_SHOT_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
     let t0 = Instant::now();
-    let mut ui = Ui { col: 0, row: 0, quit: false };
+    let mut ui = Ui { col: 0, row: 0, quit: false, deck_view: screens.is_some() };
     let (mut held_y, mut next_repeat) = (0i32, Instant::now());
     let (mut start, mut select) = (false, false);
 
@@ -235,18 +298,34 @@ fn main() {
         let n = Ui::channels(&s);
         for e in events.poll_iter() {
             // One vocabulary for the pad and the keyboard.
-            enum K { L, R, Up, Down, PrevRow, NextRow, Play, Cue(bool), Reset, Start(bool), Select(bool), Quit }
+            enum K { L, R, Up, Down, PrevRow, NextRow, Play, Cue(bool), Reset, View, Start(bool), Select(bool), Quit }
             let k = match e {
                 Event::Quit { .. } => Some(K::Quit),
                 Event::ControllerDeviceAdded { which, .. } => {
-                    if let Some(p) = pads.as_ref().and_then(|g| g.open(which).ok()) { open.insert(p.instance_id(), p); }
+                    if let Some(p) = pads.as_ref().and_then(|g| g.open(which).ok()) {
+                        eprintln!("handheld: pad {} ({})", p.name(), p.mapping());
+                        open.insert(p.instance_id(), p);
+                    }
                     None
                 }
-                Event::ControllerButtonDown { button, .. } => match button {
+                // A joystick SDL has no mapping for: say so, so the log shows what to map.
+                Event::JoyDeviceAdded { which, .. } => {
+                    let known = pads.as_ref().is_some_and(|g| g.is_game_controller(which));
+                    if !known {
+                        if let Some(j) = sticks.as_ref().and_then(|s| s.open(which).ok()) {
+                            eprintln!("handheld: joystick {} (GUID {}) has no pad mapping", j.name(), j.guid());
+                            raw.push(j);
+                        }
+                    }
+                    None
+                }
+                Event::JoyButtonDown { button_idx, .. } if !raw.is_empty() => { eprintln!("handheld: unmapped button {button_idx}"); None }
+                Event::ControllerButtonDown { button, .. } => match { eprintln!("handheld: {button:?}"); button } {
                     Button::DPadLeft => Some(K::L), Button::DPadRight => Some(K::R),
                     Button::DPadUp => Some(K::Up), Button::DPadDown => Some(K::Down),
                     Button::LeftShoulder => Some(K::PrevRow), Button::RightShoulder => Some(K::NextRow),
                     Button::A => Some(K::Play), Button::B => Some(K::Cue(true)), Button::X => Some(K::Reset),
+                    Button::Y => Some(K::View),
                     Button::Start => Some(K::Start(true)), Button::Back => Some(K::Select(true)),
                     _ => None,
                 },
@@ -261,6 +340,7 @@ fn main() {
                     Keycode::Up => Some(K::Up), Keycode::Down => Some(K::Down),
                     Keycode::Q => Some(K::PrevRow), Keycode::W => Some(K::NextRow),
                     Keycode::Space => Some(K::Play), Keycode::C => Some(K::Cue(true)), Keycode::R => Some(K::Reset),
+                    Keycode::D => Some(K::View),
                     Keycode::Escape => Some(K::Quit),
                     _ => None,
                 },
@@ -280,6 +360,7 @@ fn main() {
                 Some(K::Up) => { held_y = 1; nudge(&mut s, &mut out, &target, Some(0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Down) => { held_y = -1; nudge(&mut s, &mut out, &target, Some(-0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Reset) => nudge(&mut s, &mut out, &target, None),
+                Some(K::View) if screens.is_some() => ui.deck_view = !ui.deck_view,
                 Some(K::Play) if ui.col < n => {
                     let playing = s.decks.get(ui.col).is_some_and(|d| d.playing);
                     send(&mut out, serde_json::json!({"deck": {"deck": ui.col, "play": !playing}}));
@@ -303,7 +384,14 @@ fn main() {
             if y.abs() > 0.25 { nudge(&mut s, &mut out, &target, Some(y * 0.015)); }
         }
 
-        draw(&mut c, &s, &ui);
+        // The deck's own screen: the picked deck's (the first's on MASTER).
+        let shown = ui.col.min(n.saturating_sub(1));
+        let drawn = ui.deck_view && screens.as_mut().is_some_and(|d| d.update(shown, &mut deck_tex, &tc));
+        if ui.deck_view {
+            draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None });
+        } else {
+            draw(&mut c, &s, &ui);
+        }
         drop(s);
         c.present();
 
@@ -405,4 +493,38 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 444, 2, AMBER, &format!("{target}: {val}"), 38);
     text(c, 8, 466, 1, DIM, "<> CHANNEL  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  X RESET  START+SELECT QUIT", 79);
+}
+
+/// The deck's own screen across the top (as it draws it, aspect kept), its
+/// channel's strip as one line under it, and the keys.
+fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: usize, tex: Option<&sdl2::render::Texture>) {
+    c.set_draw_color(BG);
+    c.clear();
+    let letter = (b'A' + deck as u8) as char;
+    let area = Rect::new(0, 0, W, 400);
+    match tex {
+        Some(t) => {
+            let q = t.query();
+            let scale = (area.width() as f32 / q.width as f32).min(area.height() as f32 / q.height as f32);
+            let (dw, dh) = ((q.width as f32 * scale) as u32, (q.height as f32 * scale) as u32);
+            let _ = c.copy(t, None, Rect::new((W - dw) as i32 / 2, 0, dw, dh));
+        }
+        None => {
+            fill(c, PANEL, area);
+            text(c, 24, 180, 2, DIM, &format!("DECK {letter}: WAITING FOR ITS SCREEN"), 36);
+        }
+    }
+    // Under it: the deck's state and the control under the cursor.
+    let d = s.decks.get(deck).cloned().unwrap_or_default();
+    fill(c, PANEL, Rect::new(0, 404, W, 76));
+    text(c, 8, 410, 2, AMBER, &letter.to_string(), 1);
+    text(c, 32, 410, 2, if d.playing { GREEN } else { DIM }, if d.playing { "PLAY" } else { "STOP" }, 4);
+    let t = d.elapsed.max(0.0) as u64;
+    text(c, 112, 410, 2, TEXT, &format!("{}:{:02}", t / 60, t % 60), 6);
+    if let Some(k) = &s.clock { text(c, 232, 410, 2, TEXT, &format!("{:.1} BPM", k.bpm), 10); }
+    meter(c, Rect::new(W as i32 - 20, 408, 10, 52), s.chans.get(deck).copied().unwrap_or(0.0));
+    let target = ui.target(s);
+    let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
+    text(c, 8, 436, 2, AMBER, &format!("{target}: {val}"), 36);
+    text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  Y MIXER  START+SELECT QUIT", 79);
 }

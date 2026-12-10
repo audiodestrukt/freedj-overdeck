@@ -3004,6 +3004,7 @@ name = "overdeck-handheld"
 version = "0.1.0"
 dependencies = [
  "font8x8",
+ "overdeck-display",
  "sdl2",
  "serde",
  "serde_json",

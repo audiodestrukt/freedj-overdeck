@@ -19,7 +19,8 @@ run() {   # run <source dir> <target dir under target/pi> <command...>
     "$IMG" "$@"
 }
 run "$PWD" overdeck cargo build --release --locked --workspace --target "$T"
-run "$FREEDJ" freedj cargo build --release --locked -p opendeck-plugin --target "$T"
+# sdl: the deck draws its screen in software where wgpu cannot (the R36's libmali).
+run "$FREEDJ" freedj cargo build --release --locked -p opendeck-plugin --features sdl --target "$T"
 
 out=target/pi/overdeck-pi
 rm -rf "$out" && mkdir -p "$out"

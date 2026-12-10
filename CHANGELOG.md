@@ -10,6 +10,14 @@
   channel (fader, EQ, filter, trim, meter) and the master. ◄► picks a
   channel, L1/R1 a control, ▲▼ or the stick moves it, A plays, B cues,
   START+SELECT quits. `tools/pi/build.sh` builds it; desktop CI skips it.
+  It reads the OS's SDL controller database, so the R36S's pad is known.
+- The deck's own screen on a handheld: with `display = true` the
+  handheld opens on the picked deck's screen (freedj's waveform, track,
+  time and BPM, drawn by the deck at 640×375), with its strip under it; Y
+  switches to the mixer. freedj's deck draws it with no window system,
+  in software (SDL) where its GPU path can't start (the R36's libmali).
+  On the R36: CLEAN, 0 gaps, p99 33–38%. `tools/pi/build.sh` builds the
+  freedj plugin with its `sdl` feature. Guide: `docs/guide/handheld.md`.
 - The zips carry the mixer and the click as VST3 as well as CLAP, and
   on macOS as Audio Units (AUv2: `aufx OdMx Adst`, `aumu OdCk Adst`).
   The AUs wrap the CLAPs with clap-wrapper (`tools/au`); CI runs `auval`

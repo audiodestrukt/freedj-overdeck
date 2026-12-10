@@ -5,7 +5,8 @@ when `panel = true`. It talks to the host over a local socket (see
 [the panel protocol](panel-protocol.md)), so it shows what the host has. It
 doesn't keep state of its own. Closing it stops Overdeck.
 
-It comes in two layouts.
+It comes in two layouts. A handheld has a third, `overdeck-handheld`
+(`screen = "handheld"`), described in [A handheld](handheld.md).
 
 ## The mixer panel (`screen = "mixer"`, the default)
 

@@ -124,7 +124,11 @@ pub fn deck_screen_size(decks: usize) -> (u32, u32) {
     if decks <= 2 { (496, 291) } else { (457, 268) }
 }
 
-fn make_screens(n: usize) -> Result<Screens> {
+/// On a handheld (640×480) each deck's screen is shown one at a time, the
+/// full width across: the deck's own shape (1024:600) at 640 wide.
+pub const HANDHELD_DECK_SCREEN: (u32, u32) = (640, 375);
+
+fn make_screens(n: usize, (w, h): (u32, u32)) -> Result<Screens> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     // A run that was killed leaves its screens behind: clear any whose Overdeck is gone
     // (Linux: /proc says which processes live).
@@ -139,7 +143,6 @@ fn make_screens(n: usize) -> Result<Screens> {
         }
     }
     let template = dir.join(format!("overdeck-{}-deck{{n}}.screen", std::process::id())).to_string_lossy().into_owned();
-    let (w, h) = deck_screen_size(n);
     let made = (1..=n as u32).map(|i| display::Screen::create(&display::Screen::path_for(&template, i), w, h)).collect::<Result<Vec<_>, _>>()?;
     log::info!("overdeck: {n} deck screen(s) of {w}x{h} ({template})");
     Ok(Screens { template, made })
@@ -147,7 +150,8 @@ fn make_screens(n: usize) -> Result<Screens> {
 
 fn host(cfg: &Config) -> Result<Host> {
     // The decks draw into the unit's screen: make theirs before they start.
-    let screens = if cfg.display { Some(make_screens(cfg.decks.len())?) } else { None };
+    let size = if cfg.screen.as_deref() == Some("handheld") { HANDHELD_DECK_SCREEN } else { deck_screen_size(cfg.decks.len()) };
+    let screens = if cfg.display { Some(make_screens(cfg.decks.len(), size)?) } else { None };
     match &screens {
         Some(s) => std::env::set_var("OVERDECK_DISPLAY", &s.template),
         None => std::env::remove_var("OVERDECK_DISPLAY"),

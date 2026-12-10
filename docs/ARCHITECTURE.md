@@ -93,6 +93,13 @@ frame's 0..1 coordinates; the deck plays them back as its own pointer. The
 deck stays the only thing that draws its screen, so it is pixel-for-pixel
 the deck's, and the host only decides where it goes.
 
+A deck needs no window system for this. On a handheld under KMSDRM there
+is no X11 or Wayland, so freedj's deck loop runs without one and still
+draws into its screen. It uses wgpu off-screen, or SDL's software renderer
+where wgpu can't open the GPU (the R36S's libmali EGL), at 20 frames a
+second. `overdeck-handheld` (`screen = "handheld"`) shows one deck's
+640×375 screen at a time; see [the guide](guide/handheld.md).
+
 It is a file and an environment variable, not a CLAP extension, because
 nih-plug (freedj's plugin framework) can't offer custom CLAP extensions;
 the contract is the same either way. Measured on the desktop: two decks at
