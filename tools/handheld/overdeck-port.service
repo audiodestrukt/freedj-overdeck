@@ -1,0 +1,11 @@
+[Unit]
+Description=Overdeck in the Ports menu, whichever ROMs card is in (/storage/overdeck/install-port.sh)
+After=storage-roms.mount
+Before=emustation.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /storage/overdeck/install-port.sh
+
+[Install]
+WantedBy=multi-user.target

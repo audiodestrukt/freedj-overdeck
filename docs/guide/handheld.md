@@ -63,30 +63,57 @@ inputs = [0]
 out    = [0, 1]
 ```
 
-The SD card's ROMS partition (vfat) works too, if it is healthy. A card
-with filesystem errors gets mounted read-only, and the binaries then fail
-with I/O errors. Run `fsck.vfat` on it from a PC.
+Keep it all on internal storage, not the ROMs card. A FAT card with
+errors gets remounted read-only at the first bad read, and a card whose
+filesystem is bigger than the card (a fake-capacity card) gets those
+errors for good; then whatever runs from it fails partway.
+
+Then the Ports menu entry, from `tools/handheld/`:
+
+| File | Goes to |
+|---|---|
+| `Overdeck.sh` | `/storage/overdeck/Overdeck.sh` |
+| `install-port.sh` | `/storage/overdeck/install-port.sh` |
+| `overdeck-port.service` | `/storage/.config/system.d/overdeck-port.service` |
+
+```sh
+systemctl daemon-reload
+systemctl enable --now overdeck-port
+```
+
+EmulationStation lists the Ports menu from `/storage/roms/ports_scripts`,
+which is on the ROMs card. The service copies `Overdeck.sh` there at every
+boot, after the card mounts and before EmulationStation starts. So any
+card you put in gets the Overdeck entry, and with no card the entry goes
+into internal storage's own `/storage/roms`. Change the launcher in
+`/storage/overdeck`, not on the card: the next boot (or `systemctl
+restart overdeck-port`) copies it over.
 
 ## Run
 
-EmulationStation holds the display (and plays its demo videos), so stop
-it first and start it again afterwards:
+**Ports → Overdeck.** START + SELECT quits back to EmulationStation.
+Each run's log is `/storage/overdeck/log.txt` (the one before,
+`log.prev.txt`); it ends with the CLEAN / NOT CLEAN report and the exit
+code.
+
+The launcher sets:
 
 ```sh
-#!/bin/sh
-cd /storage/overdeck
-systemctl stop emustation
 export SDL_VIDEODRIVER=KMSDRM OVERDECK_FULLSCREEN=1
 export OPENDECK_STRETCH=wsola OPENDECK_MLOCK=0 OPENDECK_RENDERER=sdl
 export OVERDECK_CONFIG_DIR=/storage/overdeck HOME=/storage/overdeck
 ./overdeck run handheld.toml
-systemctl start emustation
 ```
 
 `OPENDECK_STRETCH=wsola` is required: Rubber Band's R3 key lock is over
 the R36's budget. `OPENDECK_MLOCK=0` avoids locking the deck's memory on
-a 1 GB device. `--seconds N` stops the run after N seconds and prints the
-CLEAN / NOT CLEAN report.
+a 1 GB device. `OPENDECK_RENDERER=sdl` skips the GPU try (above).
+
+From a shell instead, stop EmulationStation first (it holds the display)
+and start it again afterwards: `systemctl stop emustation`,
+`/storage/overdeck/Overdeck.sh`, `systemctl start emustation`.
+`./overdeck run handheld.toml --seconds N` stops after N seconds and
+prints the report.
 
 ## The pad
 

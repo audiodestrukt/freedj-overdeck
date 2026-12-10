@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- A Ports menu entry for the handheld that doesn't depend on the ROMs card
+  (`tools/handheld`). Overdeck, its config, its track and its log stay on
+  internal storage (`/storage/overdeck`), and a boot service copies the
+  launcher into the Ports folder of whichever card is in. A broken,
+  read-only or swapped card can no longer stop it from starting. Each run's
+  log is `/storage/overdeck/log.txt`.
 - A screen for handhelds (`crates/handheld`, `overdeck-handheld`): with
   `screen = "handheld"` the host starts it in place of `overdeck-panel`.
   It draws with SDL straight to the display (640×480, no desktop needed)
