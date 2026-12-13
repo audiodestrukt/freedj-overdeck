@@ -11,6 +11,9 @@ for db in /storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt /usr/config
 done
 export SDL_VIDEODRIVER=KMSDRM OVERDECK_FULLSCREEN=1
 export OPENDECK_STRETCH=wsola OPENDECK_MLOCK=0 OPENDECK_RENDERER=sdl RUST_LOG=info
+# The decks' bare screen: no drawn keys around it (the players and the pad
+# are the controls).
+export OPENDECK_BARE_SCREEN=1
 export OVERDECK_CONFIG_DIR="$D" HOME="$D"
 echo "-- $(date)" > log.txt
 ./overdeck run handheld.toml >> log.txt 2>&1
