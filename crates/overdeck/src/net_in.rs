@@ -1,5 +1,6 @@
 //! Network audio in (`net_input = "0.0.0.0:5004"`): an RTP L24 stereo
-//! stream at 48 kHz, as AES67 senders send it (a real player's audio over
+//! stream at the engine's `sample_rate`, as AES67 senders send it (48 kHz;
+//! freedj-xdj sends its DAC's 44.1 kHz, so set 44100 for it) (a real player's audio over
 //! the network; freedj-xdj's `aes67` command on an XDJ-1000MK2).  It feeds
 //! the same input channels a sound card's would: `input = [0, 1]`.
 //!
@@ -148,7 +149,6 @@ pub fn open(addr: &str, rate: u32, latency_ms: f64) -> anyhow::Result<Receiver> 
     } else {
         UdpSocket::bind(a)?
     };
-    if rate != 48_000 { log::warn!("net_input: the stream is 48 kHz, the engine {rate} Hz: the pitch will be off"); }
     let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(48_000 * 2);   // a second
     let stats = Arc::new(Stats::default());
     let st = Arc::clone(&stats);
@@ -187,7 +187,7 @@ pub fn open(addr: &str, rate: u32, latency_ms: f64) -> anyhow::Result<Receiver> 
             }
         }
     })?;
-    log::info!("overdeck: network input on {addr} (RTP L24/48000/2), {latency_ms} ms queued");
+    log::info!("overdeck: network input on {addr} (RTP L24/{rate}/2: the sender must send {rate} Hz too), {latency_ms} ms queued");
     Ok(Receiver::new(rx, rate, latency_ms, stats))
 }
 

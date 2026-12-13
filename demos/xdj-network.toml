@@ -4,13 +4,15 @@
 # the player's own audio, sent over the network as RTP L24 (AES67's format).
 # On an XDJ-1000MK2 running freedj-xdj, start the stream to this machine:
 #   python3 host/xdj_freedj.py aes67 <this machine's IP>
-# and let UDP 5004 in (Linux: sudo ufw allow 5004/udp; macOS: allow
-# overdeck when the firewall asks).  Set TRACK_A below.
-sample_rate = 48000            # the stream's rate: keep 48000
+# With no port it sends on 5002 + 2 x its player number (player 2: 5006),
+# where "auto" listens.  Let that port in (Linux: sudo ufw allow 5006/udp;
+# macOS: allow overdeck when the firewall asks).  Set TRACK_A below.
+sample_rate = 44100            # the stream's rate: freedj-xdj sends its DAC's 44.1 kHz
 block = 512
 dock = true
 panel = true
-net_input = "0.0.0.0:5004"     # or a multicast group, "239.69.0.1:5004"
+net_input = "auto"             # each FOLLOW deck's player on 5002 + 2 x its number
+                               # (or addresses: "0.0.0.0:5004", a multicast group "239.69.0.1:5004")
 net_latency_ms = 60            # queued against the network's jitter
 
 [[deck]]                       # A: a freedj deck
@@ -19,8 +21,7 @@ track  = "TRACK_A"
 
 [[deck]]                       # B: the real player
 plugin = "~/.clap/OpenDeck.clap"
-follow = 2
-input  = [0, 1]
+follow = 2                     # its stream: port 5006, inputs 0 and 1
 
 [mixer]
 plugin = "target/release/liboverdeck_mixer.so"   # macOS: ~/.clap/OverdeckMixer.clap

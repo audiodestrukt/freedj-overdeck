@@ -152,22 +152,24 @@ audio from its own stream.
    port, or Wi-Fi on the same LAN).
 2. Copy `demos/handheld-xdj.toml` to `/storage/overdeck/handheld.toml`
    (the config the Ports launcher runs). Set `follow` to the players'
-   numbers.
-3. On each player (freedj-xdj), send its audio to the handheld, each to
-   its own port:
+   numbers. It runs at 44.1 kHz, the rate the XDJ's stream carries.
+3. On each player (freedj-xdj), send its audio to the handheld:
 
    ```sh
-   python3 host/xdj_freedj.py aes67 <handheld's IP> 5004    # player 1
-   python3 host/xdj_freedj.py aes67 <handheld's IP> 5006    # player 2
+   python3 host/xdj_freedj.py aes67 <handheld's IP>
    ```
 
+   With no port, a player sends on 5002 + 2 × its player number (player 1
+   on 5004, 2 on 5006, …), following the number if it changes. The
+   config's `net_input = "auto"` listens on each FOLLOW deck's player's
+   port, so nothing needs matching by hand.
 4. Ports → Overdeck. The log says `net_input 0.0.0.0:5004: RTP from …`
    when a stream arrives, and warns of lost packets and underruns every
    10 seconds while there are any.
 
-Each stream locks onto the first player it hears. A second player sent
-to the same port is ignored, with a warning, rather than mixed into the
-first. `net_latency_ms` (60) is how much of each stream is queued
+Each stream locks onto the first player it hears. A player sent to
+another's port by hand (`aes67 <ip> <port>`) is ignored there, with a
+warning, rather than mixed in. `net_latency_ms` (60) is how much of each stream is queued
 against the network's jitter: raise it if the log shows underruns over
 Wi-Fi. That adds to the R36's own output latency (about 21 ms).
 

@@ -4,9 +4,12 @@
 
 ### Added
 - **Several AES67 streams in at once**: `net_input` takes a list of
-  addresses, one stream each; stream k is inputs 2k and 2k+1. Two XDJs,
-  each sending to its own port, are two FOLLOW decks on the mixer with
-  no audio interface (`demos/handheld-xdj.toml`, on the handheld).
+  addresses, one stream each; stream k is inputs 2k and 2k+1. Or
+  `net_input = "auto"`: each FOLLOW deck gets its player's stream, on
+  port 5002 + 2 × the player number, where freedj-xdj sends when given no
+  port. Two XDJs are two FOLLOW decks on the mixer with no audio
+  interface and no ports to match (`demos/handheld-xdj.toml`, on the
+  handheld).
 - A Ports menu entry for the handheld that doesn't depend on the ROMs card
   (`tools/handheld`). Overdeck, its config, its track and its log stay on
   internal storage (`/storage/overdeck`), and a boot service copies the
@@ -120,6 +123,9 @@
 - `[[automate]]` can set a choice parameter (an enum) by its index.
 
 ### Fixed
+- The XDJ network demo ran at 48 kHz, but freedj-xdj sends its DAC's
+  44.1 kHz: the input starved and glitched. `demos/xdj-network.toml` and
+  the handheld one run at 44100, and the docs say to match the sender.
 - Two players sending to one `net_input` port no longer mix into one
   queue (garbled audio): a stream hears only the first sender, and warns
   of any other.

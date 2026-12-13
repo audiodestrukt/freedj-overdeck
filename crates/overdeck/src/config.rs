@@ -65,6 +65,11 @@ pub struct Config {
     /// is `input = [0, 1]`, the second `input = [2, 3]`: real players'
     /// audio, each sent by its player (freedj-xdj's `aes67` command on an
     /// XDJ-1000MK2, each to its own port).
+    ///
+    /// `"auto"`: one stream per FOLLOW deck with no `input`, on port
+    /// 5002 + 2 x its player number (player 1 on 5004, 2 on 5006, ...),
+    /// the port freedj-xdj sends on when given none; each such deck reads
+    /// its stream (`resolve_net_auto`).
     #[serde(default, deserialize_with = "one_or_many")]
     pub net_input: Vec<String>,
     /// How much of the network input to keep queued against its jitter, ms.
@@ -233,10 +238,32 @@ pub fn expand(p: &str) -> PathBuf {
     }
 }
 
+/// The port a player's stream comes on with `net_input = "auto"`: what
+/// freedj-xdj sends on when given no port.
+pub fn player_port(player: u8) -> u16 { 5002 + 2 * player as u16 }
+
 impl Config {
+    /// `net_input = "auto"`: a stream for each FOLLOW deck without an
+    /// `input`, on its player's port, and the deck reading it.
+    pub fn resolve_net_auto(&mut self) -> Result<()> {
+        if self.net_input.iter().all(|a| a != "auto") { return Ok(()); }
+        if self.net_input.len() != 1 { bail!("net_input = \"auto\" goes alone, not in a list"); }
+        self.net_input.clear();
+        for d in &mut self.decks {
+            let Some(p) = d.follow.filter(|&p| p > 0) else { continue };
+            if d.input.is_some() { continue; }
+            let k = self.net_input.len();
+            self.net_input.push(format!("0.0.0.0:{}", player_port(p)));
+            d.input = Some([2 * k, 2 * k + 1]);
+        }
+        if self.net_input.is_empty() { bail!("net_input = \"auto\", but no deck has `follow` (and no `input`)"); }
+        Ok(())
+    }
+
     pub fn load(path: &Path) -> Result<Config> {
         let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let c: Config = toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        let mut c: Config = toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        c.resolve_net_auto()?;
         if c.decks.is_empty() { bail!("{}: no [[deck]]", path.display()); }
         if let Some(m) = &c.mixer {
             if m.inputs.iter().any(|&d| d >= c.decks.len()) { bail!("[mixer] inputs name a deck that isn't there"); }
@@ -289,12 +316,46 @@ mod tests {
         assert!(none.net_input.is_empty());
     }
 
-    /// The two-XDJ handheld demo: each player's stream on its own inputs.
+    /// The two-XDJ handheld demo: each player's stream, by its number, on its own inputs.
     #[test]
     fn handheld_xdj_demo_parses() {
-        let c: Config = toml::from_str(include_str!("../../../demos/handheld-xdj.toml")).unwrap();
-        assert_eq!(c.net_input.len(), 2);
+        let mut c: Config = toml::from_str(include_str!("../../../demos/handheld-xdj.toml")).unwrap();
+        c.resolve_net_auto().unwrap();
+        assert_eq!(c.net_input, ["0.0.0.0:5004", "0.0.0.0:5006"]);
         assert_eq!(c.decks.iter().map(|d| d.input).collect::<Vec<_>>(), [Some([0, 1]), Some([2, 3])]);
         assert_eq!(c.input_channels(), 4);
+    }
+
+    /// The desktop XDJ demo: player 2's stream on 5006, into deck B.
+    #[test]
+    fn xdj_network_demo_parses() {
+        let mut c: Config = toml::from_str(include_str!("../../../demos/xdj-network.toml")).unwrap();
+        c.resolve_net_auto().unwrap();
+        assert_eq!(c.net_input, ["0.0.0.0:5006"]);
+        assert_eq!(c.decks[1].input, Some([0, 1]));
+        assert_eq!(c.sample_rate, 44100);
+    }
+
+    /// "auto": a port by player number, inputs in deck order; decks that
+    /// play a track, or have their own `input`, are left alone.
+    #[test]
+    fn net_input_auto_follows_player_numbers() {
+        let mut c: Config = toml::from_str(r#"
+            net_input = "auto"
+            [[deck]]
+            plugin = "x"
+            follow = 3
+            [[deck]]
+            plugin = "x"
+            track = "t.mp3"
+            [[deck]]
+            plugin = "x"
+            follow = 1
+        "#).unwrap();
+        c.resolve_net_auto().unwrap();
+        assert_eq!(c.net_input, ["0.0.0.0:5008", "0.0.0.0:5004"]);
+        assert_eq!(c.decks.iter().map(|d| d.input).collect::<Vec<_>>(), [Some([0, 1]), None, Some([2, 3])]);
+        let mut none: Config = toml::from_str("net_input = \"auto\"\n[[deck]]\nplugin = \"x\"").unwrap();
+        assert!(none.resolve_net_auto().is_err());
     }
 }
