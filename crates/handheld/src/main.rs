@@ -14,6 +14,8 @@
 //!   B (held)       CUE
 //!   X              back to its default
 //!   Y              the deck's own screen / the mixer
+//! Only the channels whose deck is there show: a `[players]` deck appears
+//! when its player comes onto Link and goes when it leaves.
 //!   START+SELECT   quit (Overdeck stops)
 //! A keyboard works too: arrows, Q / W, Space, C, R, D (view), Esc.
 //!
@@ -57,7 +59,10 @@ struct DeckView {
     #[serde(default)] playing: bool,
     #[serde(default)] pitch: String,
     #[serde(default)] elapsed: f64,
+    /// False: a `[players]` deck whose player isn't on Link; hidden.
+    #[serde(default = "yes")] present: bool,
 }
+fn yes() -> bool { true }
 
 #[derive(Deserialize, Clone, Default)]
 struct Clock { bpm: f64, beat: f64, bar: u16, playing: bool, peers: Option<u64> }
@@ -180,20 +185,48 @@ const MASTER: [&str; 4] = ["Master", "Crossfader", "Phones", "Cue Mix"];
 const LABELS: [(&str, &str); 10] = [("Fader", "FDR"), ("High", "HI"), ("Mid", "MID"), ("Low", "LOW"), ("Filter", "FLT"),
     ("Trim", "TRM"), ("Master", "MST"), ("Crossfader", "XF"), ("Phones", "PHN"), ("Cue Mix", "CUE")];
 
-struct Ui { col: usize, row: usize, quit: bool, deck_view: bool }
+/// What the cursor is on: a channel (by its deck's index) or the master.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sel { Deck(usize), Master }
+
+struct Ui { sel: Sel, row: usize, quit: bool, deck_view: bool }
+
+/// A channel's letter: its deck's place on the mixer (A, B, …).
+fn letter(k: usize) -> char { (b'A' + k as u8) as char }
 
 impl Ui {
+    /// The mixer's channels (as many as it has faders, at most the decks).
     fn channels(s: &State) -> usize {
-        (0..4).take_while(|k| s.params.iter().any(|p| p.name == format!("{} Fader", (b'A' + *k as u8) as char))).count()
+        (0..4).take_while(|k| s.params.iter().any(|p| p.name == format!("{} Fader", letter(*k)))).count()
             .min(s.decks.len().max(1))
     }
-    /// The parameter name under the cursor.
-    fn target(&self, s: &State) -> String {
-        let n = Self::channels(s);
-        if self.col < n { format!("{} {}", (b'A' + self.col as u8) as char, STRIP[self.row % STRIP.len()]) }
-        else { MASTER[self.row % MASTER.len()].to_string() }
+    /// The channels on screen: those whose deck is there.
+    fn visible(s: &State) -> Vec<usize> {
+        (0..Self::channels(s)).filter(|&k| s.decks.get(k).is_none_or(|d| d.present)).collect()
     }
-    fn rows(&self, s: &State) -> usize { if self.col < Self::channels(s) { STRIP.len() } else { MASTER.len() } }
+    /// Keep the cursor on something on screen: a channel that went away
+    /// hands it to the first one there (or the master).
+    fn settle(&mut self, vis: &[usize]) {
+        if let Sel::Deck(k) = self.sel { if !vis.contains(&k) { self.sel = vis.first().map_or(Sel::Master, |&k| Sel::Deck(k)); self.row = 0; } }
+    }
+    /// ◄ / ►: the channel before / after, the master last.
+    fn step(&mut self, vis: &[usize], by: isize) {
+        let mut order: Vec<Sel> = vis.iter().map(|&k| Sel::Deck(k)).collect();
+        order.push(Sel::Master);
+        let at = order.iter().position(|s| *s == self.sel).unwrap_or(0) as isize;
+        self.sel = order[(at + by).rem_euclid(order.len() as isize) as usize];
+        self.row = 0;
+    }
+    /// The deck under the cursor (None on the master).
+    fn deck(&self) -> Option<usize> { match self.sel { Sel::Deck(k) => Some(k), Sel::Master => None } }
+    /// The parameter name under the cursor.
+    fn target(&self) -> String {
+        match self.sel {
+            Sel::Deck(k) => format!("{} {}", letter(k), STRIP[self.row % STRIP.len()]),
+            Sel::Master => MASTER[self.row % MASTER.len()].to_string(),
+        }
+    }
+    fn rows(&self) -> usize { if self.deck().is_some() { STRIP.len() } else { MASTER.len() } }
 }
 
 fn send(out: &mut UnixStream, v: serde_json::Value) { let _ = writeln!(out, "{v}"); }
@@ -220,9 +253,18 @@ impl DeckScreens {
         if self.open.len() <= i { self.open.resize_with(i + 1, || None); self.seen.resize(i + 1, u32::MAX); }
         if self.open[i].is_none() {
             self.open[i] = overdeck_display::Screen::open(&overdeck_display::Screen::path_for(&self.template, i as u32 + 1)).ok();
+            // Count from the start, so a deck that is never shown (a player
+            // not on the network, the mixer view) stops drawing.
+            if let Some(s) = &self.open[i] { s.watch(); }
         }
         self.open[i].as_ref()
     }
+
+    /// Open every deck's screen there is (so each knows it is counted).
+    fn open_all(&mut self, n: usize) { for i in 0..n { let _ = self.screen(i); } }
+
+    /// Deck `i` is on screen: it should draw.
+    fn watch(&mut self, i: usize) { if let Some(s) = self.screen(i) { s.watch(); } }
 
     /// Copy deck `i`'s frame into `tex` if it has a new one.  Whether the
     /// deck has drawn anything yet.
@@ -288,14 +330,16 @@ fn main() {
     let shot = std::env::var("OVERDECK_SHOT").ok();
     let shot_at = std::env::var("OVERDECK_SHOT_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
     let t0 = Instant::now();
-    let mut ui = Ui { col: 0, row: 0, quit: false, deck_view: screens.is_some() };
+    let mut ui = Ui { sel: Sel::Deck(0), row: 0, quit: false, deck_view: screens.is_some() };
     let (mut held_y, mut next_repeat) = (0i32, Instant::now());
     let (mut start, mut select) = (false, false);
 
     while !ui.quit {
         let mut s = state.lock().unwrap();
         if s.ended { break; }
-        let n = Ui::channels(&s);
+        let vis = Ui::visible(&s);
+        ui.settle(&vis);
+        if let Some(d) = screens.as_mut() { d.open_all(s.decks.len()); }
         for e in events.poll_iter() {
             // One vocabulary for the pad and the keyboard.
             enum K { L, R, Up, Down, PrevRow, NextRow, Play, Cue(bool), Reset, View, Start(bool), Select(bool), Quit }
@@ -351,21 +395,21 @@ fn main() {
                 },
                 _ => None,
             };
-            let target = ui.target(&s);
+            let target = ui.target();
             match k {
-                Some(K::L) => { ui.col = (ui.col + n) % (n + 1); ui.row = 0; }
-                Some(K::R) => { ui.col = (ui.col + 1) % (n + 1); ui.row = 0; }
-                Some(K::PrevRow) => { let r = ui.rows(&s); ui.row = (ui.row + r - 1) % r; }
-                Some(K::NextRow) => { let r = ui.rows(&s); ui.row = (ui.row + 1) % r; }
+                Some(K::L) => ui.step(&vis, -1),
+                Some(K::R) => ui.step(&vis, 1),
+                Some(K::PrevRow) => { let r = ui.rows(); ui.row = (ui.row + r - 1) % r; }
+                Some(K::NextRow) => { let r = ui.rows(); ui.row = (ui.row + 1) % r; }
                 Some(K::Up) => { held_y = 1; nudge(&mut s, &mut out, &target, Some(0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Down) => { held_y = -1; nudge(&mut s, &mut out, &target, Some(-0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Reset) => nudge(&mut s, &mut out, &target, None),
                 Some(K::View) if screens.is_some() => ui.deck_view = !ui.deck_view,
-                Some(K::Play) if ui.col < n => {
-                    let playing = s.decks.get(ui.col).is_some_and(|d| d.playing);
-                    send(&mut out, serde_json::json!({"deck": {"deck": ui.col, "play": !playing}}));
-                }
-                Some(K::Cue(on)) if ui.col < n => send(&mut out, serde_json::json!({"deck": {"deck": ui.col, "cue": on}})),
+                Some(K::Play) => if let Some(d) = ui.deck() {
+                    let playing = s.decks.get(d).is_some_and(|v| v.playing);
+                    send(&mut out, serde_json::json!({"deck": {"deck": d, "play": !playing}}));
+                },
+                Some(K::Cue(on)) => if let Some(d) = ui.deck() { send(&mut out, serde_json::json!({"deck": {"deck": d, "cue": on}})) },
                 Some(K::Start(on)) => start = on,
                 Some(K::Select(on)) => select = on,
                 Some(K::Quit) => ui.quit = true,
@@ -374,7 +418,7 @@ fn main() {
             if start && select { ui.quit = true; }
         }
         // Held ▲▼ repeats; the left stick moves smoothly.
-        let target = ui.target(&s);
+        let target = ui.target();
         if held_y != 0 && Instant::now() >= next_repeat {
             nudge(&mut s, &mut out, &target, Some(0.02 * held_y as f64));
             next_repeat = Instant::now() + Duration::from_millis(50);
@@ -384,13 +428,14 @@ fn main() {
             if y.abs() > 0.25 { nudge(&mut s, &mut out, &target, Some(y * 0.015)); }
         }
 
-        // The deck's own screen: the picked deck's (the first's on MASTER).
-        let shown = ui.col.min(n.saturating_sub(1));
-        let drawn = ui.deck_view && screens.as_mut().is_some_and(|d| d.update(shown, &mut deck_tex, &tc));
+        // The deck's own screen: the picked deck's (the first on screen's on MASTER).
+        let shown = ui.deck().or_else(|| vis.first().copied());
+        if ui.deck_view { if let (Some(d), Some(i)) = (screens.as_mut(), shown) { d.watch(i); } }
+        let drawn = ui.deck_view && shown.is_some_and(|i| screens.as_mut().is_some_and(|d| d.update(i, &mut deck_tex, &tc)));
         if ui.deck_view {
             draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None });
         } else {
-            draw(&mut c, &s, &ui);
+            draw(&mut c, &s, &ui, &vis);
         }
         drop(s);
         c.present();
@@ -409,10 +454,9 @@ fn main() {
     }
 }
 
-fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
+fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize]) {
     c.set_draw_color(BG);
     c.clear();
-    let n = Ui::channels(s);
 
     // Header: name, tempo, the beat in the bar, Link.
     fill(c, PANEL, Rect::new(0, 0, W, 40));
@@ -429,17 +473,24 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
     }
     if !s.connected { text(c, 470, 12, 2, RED, "NO HOST", 7); }
 
-    // Deck cards.
-    let decks = s.decks.len().max(1) as i32;
+    // Deck cards: the decks there are.
+    if vis.is_empty() {
+        let r = Rect::new(8, 48, W - 16, 150);
+        fill(c, PANEL, r);
+        frame(c, LINE, r);
+        text(c, 24, 104, 2, DIM, "NO PLAYERS ON THE NETWORK", 30);
+        text(c, 24, 130, 1, DIM, "PLUG ONE IN: ITS CHANNEL COMES UP HERE", 60);
+    }
+    let decks = vis.len().max(1) as i32;
     let cw = (W as i32 - 8 - 8 * decks) / decks;
-    for (i, d) in s.decks.iter().enumerate() {
-        let x = 8 + i as i32 * (cw + 8);
+    for (slot, &i) in vis.iter().enumerate() {
+        let Some(d) = s.decks.get(i) else { continue };
+        let x = 8 + slot as i32 * (cw + 8);
         let r = Rect::new(x, 48, cw as u32, 150);
         fill(c, PANEL, r);
-        frame(c, if ui.col == i { AMBER } else { LINE }, r);
+        frame(c, if ui.sel == Sel::Deck(i) { AMBER } else { LINE }, r);
         let chars = ((cw - 12) / 8).max(1) as usize;
-        let letter = (b'A' + i as u8) as char;
-        text(c, x + 6, 54, 2, AMBER, &letter.to_string(), 1);
+        text(c, x + 6, 54, 2, AMBER, &letter(i).to_string(), 1);
         text(c, x + 28, 58, 1, DIM, if d.plugin.is_empty() { "deck" } else { &d.plugin }, chars.saturating_sub(3));
         let title = if d.title.is_empty() { d.plugin.as_str() } else { d.title.as_str() };
         text(c, x + 6, 76, 1, TEXT, title, chars);
@@ -452,20 +503,22 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
         }
     }
 
-    // The mixer: a strip per channel, then the master.
+    // The mixer: a strip per channel on screen, then the master.
     let top = 208;
-    let strips = n as i32 + 1;
+    let strips = vis.len() as i32 + 1;
     let sw = (W as i32 - 8 - 8 * strips) / strips;
-    for k in 0..=n {
-        let x = 8 + k as i32 * (sw + 8);
+    let cols: Vec<Sel> = vis.iter().map(|&k| Sel::Deck(k)).chain([Sel::Master]).collect();
+    for (slot, &which) in cols.iter().enumerate() {
+        let x = 8 + slot as i32 * (sw + 8);
         let r = Rect::new(x, top, sw as u32, 228);
         fill(c, PANEL, r);
-        let sel = ui.col == k;
+        let sel = ui.sel == which;
         frame(c, if sel { AMBER } else { LINE }, r);
-        let names: Vec<String> = if k < n {
-            STRIP.iter().map(|p| format!("{} {p}", (b'A' + k as u8) as char)).collect()
-        } else { MASTER.iter().map(|p| p.to_string()).collect() };
-        text(c, x + 6, top + 6, 2, AMBER, &if k < n { ((b'A' + k as u8) as char).to_string() } else { "MASTER".into() }, 6);
+        let names: Vec<String> = match which {
+            Sel::Deck(k) => STRIP.iter().map(|p| format!("{} {p}", letter(k))).collect(),
+            Sel::Master => MASTER.iter().map(|p| p.to_string()).collect(),
+        };
+        text(c, x + 6, top + 6, 2, AMBER, &match which { Sel::Deck(k) => letter(k).to_string(), Sel::Master => "MASTER".into() }, 6);
         // One bar for each control in the strip; the big one is the first.
         let bars = names.len() as i32;
         let bw = ((sw - 16 - 24) / bars).clamp(6, 40);
@@ -480,7 +533,7 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
             text(c, bx, top + 212, 1, if sel && ui.row == j { AMBER } else { DIM }, short, fit);
         }
         // Meters at the strip's right edge.
-        if k < n {
+        if let Sel::Deck(k) = which {
             meter(c, Rect::new(x + sw - 16, top + 36, 10, 178), s.chans.get(k).copied().unwrap_or(0.0));
         } else {
             meter(c, Rect::new(x + sw - 28, top + 36, 10, 178), s.master[0]);
@@ -489,7 +542,7 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
     }
 
     // Footer: the control under the cursor, and the keys.
-    let target = ui.target(s);
+    let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 444, 2, AMBER, &format!("{target}: {val}"), 38);
     text(c, 8, 466, 1, DIM, "<> CHANNEL  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  X RESET  START+SELECT QUIT", 79);
@@ -497,11 +550,18 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
 
 /// The deck's own screen across the top (as it draws it, aspect kept), its
 /// channel's strip as one line under it, and the keys.
-fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: usize, tex: Option<&sdl2::render::Texture>) {
+fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize>, tex: Option<&sdl2::render::Texture>) {
     c.set_draw_color(BG);
     c.clear();
-    let letter = (b'A' + deck as u8) as char;
     let area = Rect::new(0, 0, W, 400);
+    let Some(deck) = deck else {
+        fill(c, PANEL, area);
+        text(c, 24, 170, 2, DIM, "NO PLAYERS ON THE NETWORK", 30);
+        text(c, 24, 200, 1, DIM, "PLUG ONE IN: ITS DECK COMES UP HERE", 60);
+        text(c, 8, 466, 1, DIM, "Y MIXER  START+SELECT QUIT", 79);
+        return;
+    };
+    let letter = letter(deck);
     match tex {
         Some(t) => {
             let q = t.query();
@@ -523,8 +583,44 @@ fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: usize, tex: 
     text(c, 112, 410, 2, TEXT, &format!("{}:{:02}", t / 60, t % 60), 6);
     if let Some(k) = &s.clock { text(c, 232, 410, 2, TEXT, &format!("{:.1} BPM", k.bpm), 10); }
     meter(c, Rect::new(W as i32 - 20, 408, 10, 52), s.chans.get(deck).copied().unwrap_or(0.0));
-    let target = ui.target(s);
+    let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 436, 2, AMBER, &format!("{target}: {val}"), 36);
     text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  Y MIXER  START+SELECT QUIT", 79);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(present: &[bool]) -> State {
+        let mut s = State::default();
+        for (k, &p) in present.iter().enumerate() {
+            s.params.push(Param { id: k as u32, name: format!("{} Fader", letter(k)), value: 1.0, text: String::new(), default: 1.0, min: 0.0, max: 1.0 });
+            s.decks.push(DeckView { present: p, ..Default::default() });
+        }
+        s
+    }
+
+    #[test]
+    fn only_the_channels_whose_deck_is_there_show() {
+        assert_eq!(Ui::visible(&state(&[true, true])), [0, 1]);
+        assert_eq!(Ui::visible(&state(&[false, true])), [1], "player 1 not on the network: only B");
+        assert!(Ui::visible(&state(&[false, false])).is_empty());
+    }
+
+    #[test]
+    fn the_cursor_walks_the_channels_there_and_leaves_one_that_goes() {
+        let mut ui = Ui { sel: Sel::Deck(0), row: 2, quit: false, deck_view: true };
+        let vis = Ui::visible(&state(&[false, true]));
+        ui.settle(&vis);
+        assert_eq!((ui.sel, ui.row), (Sel::Deck(1), 0), "A went: the cursor goes to B");
+        ui.step(&vis, 1);
+        assert_eq!(ui.sel, Sel::Master);
+        ui.step(&vis, 1);
+        assert_eq!(ui.sel, Sel::Deck(1), "round again, skipping A");
+        assert_eq!(ui.target(), "B Fader", "B keeps its letter");
+        ui.settle(&[]);
+        assert_eq!(ui.sel, Sel::Master, "nobody there: the master");
+    }
 }

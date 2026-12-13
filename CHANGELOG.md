@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- **Players that come and go** (`[players]`): a FOLLOW deck for each
+  player number listed, shown on the screen only while that player is on
+  Pro DJ Link. Overdeck hears the players' keep-alives itself; plug an XDJ
+  in and its channel comes up in the handheld's mixer and its deck in the
+  deck view, unplug it and they go. Their audio comes by player number
+  (`net_input = "auto"`). `demos/handheld-players.toml`.
+- **Only the deck on screen draws.** The display contract has a watch
+  count: a screen bumps it while it shows a deck, and a deck it stopped
+  showing skips its frames (freedj's plugin). On the handheld that is the
+  deck in the deck view; in the mixer view none.
 - **Several AES67 streams in at once**: `net_input` takes a list of
   addresses, one stream each; stream k is inputs 2k and 2k+1. Or
   `net_input = "auto"`: each FOLLOW deck gets its player's stream, on

@@ -19,6 +19,10 @@
 //!   16  seq: odd while a frame is being written, +2 a frame
 //!   20  touch head (the screen writes)      24  touch tail (the deck reads)
 //!   28  the deck's heartbeat (frames drawn; 0 = not attached yet)
+//!   32  the screen's watch count: bumped while a screen shows this deck.
+//!       A deck whose count has moved in the last half second (or never
+//!       has: a screen that doesn't count) draws; one that isn't shown can
+//!       stop drawing and save the work.
 //!   64  touches: RING × {kind, x (f32), y (f32), 0}
 //! 1088  pixels: width × height × RGBA, rows packed
 //! ```
@@ -30,6 +34,7 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 4] = b"ODSC";
 const VERSION: u32 = 1;
@@ -60,7 +65,13 @@ pub struct Screen {
     pub path: PathBuf,
     width: u32,
     height: u32,
+    /// The deck's view of the watch count: the last value seen, and when it moved.
+    watch_seen: u32,
+    watch_moved: Instant,
 }
+
+/// How long a deck counts as shown after its screen last bumped the watch count.
+const WATCH_HOLD: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -81,7 +92,7 @@ impl Screen {
         map[4..8].copy_from_slice(&VERSION.to_le_bytes());
         map[8..12].copy_from_slice(&width.to_le_bytes());
         map[12..16].copy_from_slice(&height.to_le_bytes());
-        Ok(Screen { map, path: path.to_owned(), width, height })
+        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now() })
     }
 
     /// The deck or the screen: attach to a screen the host made.
@@ -93,7 +104,7 @@ impl Screen {
         if word(4) != VERSION { return Err(err(format!("{}: screen version {}, want {VERSION}", path.display(), word(4)))); }
         let (width, height) = (word(8), word(12));
         if map.len() < PIXELS + width as usize * height as usize * 4 { return Err(err(format!("{}: short", path.display()))); }
-        Ok(Screen { map, path: path.to_owned(), width, height })
+        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now() })
     }
 
     /// A deck's screen path from the `OVERDECK_DISPLAY` template and its number.
@@ -123,6 +134,20 @@ impl Screen {
 
     /// Whether a deck has drawn into this screen yet.
     pub fn attached(&self) -> bool { self.atomic(28).load(Ordering::Relaxed) > 0 }
+
+    /// The screen: this deck is being shown (call each frame it is on
+    /// screen).  A deck nobody shows may stop drawing.
+    pub fn watch(&self) { self.atomic(32).fetch_add(1, Ordering::Relaxed); }
+
+    /// The deck: whether a screen is showing it, so worth drawing.  True
+    /// while the watch count moved in the last half second, and always
+    /// with a screen that never counts (one older than the watch count).
+    pub fn watched(&mut self) -> bool {
+        let n = self.atomic(32).load(Ordering::Relaxed);
+        if n == 0 { return true; }
+        if n != self.watch_seen { self.watch_seen = n; self.watch_moved = Instant::now(); }
+        self.watch_moved.elapsed() < WATCH_HOLD
+    }
 
     /// The screen: copy the latest whole frame into `out` (RGBA, packed).
     /// None while one is half-written (try again next time).
@@ -211,6 +236,22 @@ mod tests {
         assert_eq!(deck.pop_touch(), None);
         for _ in 0..RING { assert!(screen.push_touch(Touch::Move(0.1, 0.1))); }
         assert!(!screen.push_touch(Touch::Move(0.9, 0.9)));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_deck_draws_while_a_screen_watches_it_and_always_with_one_that_never_counts() {
+        let p = tmp("watch");
+        let _host = Screen::create(&p, 2, 2).unwrap();
+        let mut deck = Screen::open(&p).unwrap();
+        let screen = Screen::open(&p).unwrap();
+        assert!(deck.watched(), "a screen that never counts: always drawn");
+        screen.watch();
+        assert!(deck.watched(), "shown");
+        std::thread::sleep(WATCH_HOLD + Duration::from_millis(50));
+        assert!(!deck.watched(), "not shown for half a second: not drawn");
+        screen.watch();
+        assert!(deck.watched(), "shown again");
         let _ = std::fs::remove_file(p);
     }
 

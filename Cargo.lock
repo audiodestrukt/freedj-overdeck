@@ -2972,6 +2972,7 @@ dependencies = [
  "cpal",
  "env_logger",
  "hound",
+ "libc",
  "log",
  "midir",
  "odp",

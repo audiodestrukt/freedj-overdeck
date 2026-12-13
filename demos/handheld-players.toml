@@ -1,0 +1,20 @@
+# The handheld as the mixer for XDJ-1000MK2s (freedj firmware) that come and
+# go: plug a player into the network and its channel comes up on the mixer,
+# its deck in the deck view; unplug it and they go.  Each player's audio comes
+# over the network (RTP L24 in AES67's shape) on 5002 + 2 x its number.
+# On each player:  python3 host/xdj_freedj.py aes67 <handheld's IP>
+# (firmware before the port-by-number change: add the port, 5004 for player 1,
+# 5006 for player 2, ...)
+panel   = true
+screen  = "handheld"
+display = true
+block   = 256
+sample_rate = 44100     # the XDJ's DAC rate, which its stream carries
+
+[players]               # a FOLLOW deck for each, shown while it's on Link
+numbers = [1, 2]        # at most three: each deck takes a Link number too
+plugin  = "OpenDeck.clap"
+
+[mixer]
+plugin = "OverdeckMixer.clap"
+out    = [0, 1]

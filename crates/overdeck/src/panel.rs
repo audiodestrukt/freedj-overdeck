@@ -8,8 +8,9 @@
 //!   `{"kind":"values","values":[[1,0.81,"+0.0"], …]}`                                           ~30 times a second
 //!   `{"kind":"meters","chans":[peak,…],"master":[l,r],"phones":[l,r]}`
 //!                                                                    peaks since the last, ~30 times a second
-//!   `{"kind":"decks","decks":[{"title":"…","playing":true,"pitch":"+2.40","elapsed":61.2,"cols":[[l,m,h],…]}]}`
-//!                                                                    ~30 times a second; `cols` = waveform columns since the last
+//!   `{"kind":"decks","decks":[{"title":"…","playing":true,"pitch":"+2.40","elapsed":61.2,"cols":[[l,m,h],…],"present":true}]}`
+//!                                                                    ~30 times a second; `cols` = waveform columns since the last;
+//!                                                                    `present` false: a `[players]` deck whose player isn't on Link (hide it)
 //!   `{"kind":"library","tracks":[{"path":"…","title":"…"}]}`          on connect
 //!   `{"kind":"clock","bpm":126.0,"beat":37.2,"bar":4,"playing":true,"peers":1}`
 //!                                                                    ~30 times a second; `peers` null off Ableton Link
@@ -54,6 +55,9 @@ pub struct DeckView {
     pub elapsed: f64,
     /// Waveform columns not yet sent.
     pub cols: Vec<Bands>,
+    /// On the screen: false for a `[players]` deck whose player isn't on
+    /// Link (its channel and deck are hidden until it comes).
+    pub present: bool,
 }
 
 #[derive(Serialize)]

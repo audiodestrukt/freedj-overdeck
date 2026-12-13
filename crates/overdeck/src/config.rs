@@ -54,6 +54,11 @@ pub struct Config {
     pub display: bool,
     #[serde(rename = "deck", default)]
     pub decks: Vec<DeckCfg>,
+    /// Players that come and go: a FOLLOW deck for each number listed,
+    /// shown (its channel on the screen, its deck in the deck view) only
+    /// while that player is on Pro DJ Link.  Plug a player in and its
+    /// channel appears.  See `resolve_players`.
+    pub players: Option<PlayersCfg>,
     /// `overdeck render` only: a WAV played as the device's input (its
     /// channels are the input channels `input = [a, b]` picks from), so a
     /// test can feed a deck timecode without an interface.
@@ -92,6 +97,21 @@ pub struct Config {
     #[serde(rename = "automate", default)]
     pub automation: Vec<Automate>,
 }
+
+/// `[players]`: the Link players that may come and go.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PlayersCfg {
+    /// Their player numbers (1–6).  Each FOLLOW deck takes a Link number of
+    /// its own too, and Link has six, so at most three.
+    #[serde(default = "first_two_players")]
+    pub numbers: Vec<u8>,
+    /// The deck plugin each one gets (freedj's OpenDeck: FOLLOW).
+    pub plugin: String,
+    pub id: Option<String>,
+}
+
+fn first_two_players() -> Vec<u8> { vec![1, 2] }
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +175,9 @@ pub struct DeckCfg {
     /// plugin in a bundle and start some parameters (in their own units).
     #[serde(default)]
     pub fx: Vec<FxCfg>,
+    /// Made by `[players]`: shown only while its player is on Link.
+    #[serde(skip)]
+    pub hotplug: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -243,6 +266,34 @@ pub fn expand(p: &str) -> PathBuf {
 pub fn player_port(player: u8) -> u16 { 5002 + 2 * player as u16 }
 
 impl Config {
+    /// `[players]`: a FOLLOW deck for each number, after any `[[deck]]`s,
+    /// marked to come and go with its player; each on the mixer (after the
+    /// inputs given, inputs naming no deck dropped); and their audio from
+    /// the network by player number (`net_input = "auto"`) unless
+    /// `net_input` says otherwise.
+    pub fn resolve_players(&mut self) -> Result<()> {
+        let Some(p) = self.players.clone() else { return Ok(()) };
+        if p.numbers.is_empty() { bail!("[players] numbers is empty"); }
+        if let Some(n) = p.numbers.iter().find(|n| !(1..=6).contains(*n)) { bail!("[players] player {n}: Link players are 1 to 6"); }
+        if p.numbers.len() > 3 { bail!("[players] at most three: each FOLLOW deck takes a Link number of its own, and Link has six"); }
+        for &n in &p.numbers {
+            if self.decks.iter().any(|d| d.follow == Some(n)) { bail!("[players] player {n} already has a [[deck]] following it"); }
+            self.decks.push(DeckCfg {
+                plugin: p.plugin.clone(), id: p.id.clone(), track: None, follow: Some(n), out: None, gain: 1.0,
+                input: None, fx: Vec::new(), hotplug: true,
+            });
+        }
+        if let Some(m) = &mut self.mixer {
+            let n = self.decks.len();
+            m.inputs.retain(|&d| d < n);
+            for d in 0..n {
+                if self.decks[d].hotplug && !m.inputs.contains(&d) { m.inputs.push(d); }
+            }
+        }
+        if self.net_input.is_empty() { self.net_input = vec!["auto".into()]; }
+        Ok(())
+    }
+
     /// `net_input = "auto"`: a stream for each FOLLOW deck without an
     /// `input`, on its player's port, and the deck reading it.
     pub fn resolve_net_auto(&mut self) -> Result<()> {
@@ -263,6 +314,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let mut c: Config = toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        c.resolve_players()?;
         c.resolve_net_auto()?;
         if c.decks.is_empty() { bail!("{}: no [[deck]]", path.display()); }
         if let Some(m) = &c.mixer {
@@ -316,6 +368,17 @@ mod tests {
         assert!(none.net_input.is_empty());
     }
 
+    /// The hot-plug demo: two players' decks, hidden until they come, on the mixer.
+    #[test]
+    fn handheld_players_demo_parses() {
+        let mut c: Config = toml::from_str(include_str!("../../../demos/handheld-players.toml")).unwrap();
+        c.resolve_players().unwrap();
+        c.resolve_net_auto().unwrap();
+        assert!(c.decks.iter().all(|d| d.hotplug));
+        assert_eq!(c.net_input, ["0.0.0.0:5004", "0.0.0.0:5006"]);
+        assert_eq!(c.mixer.unwrap().inputs, [0, 1]);
+    }
+
     /// The two-XDJ handheld demo: each player's stream, by its number, on its own inputs.
     #[test]
     fn handheld_xdj_demo_parses() {
@@ -334,6 +397,33 @@ mod tests {
         assert_eq!(c.net_input, ["0.0.0.0:5006"]);
         assert_eq!(c.decks[1].input, Some([0, 1]));
         assert_eq!(c.sample_rate, 44100);
+    }
+
+    /// `[players]`: a hidden FOLLOW deck per number, on the mixer, its
+    /// stream by player number.
+    #[test]
+    fn players_become_follow_decks_on_the_mixer_with_their_streams() {
+        let mut c: Config = toml::from_str(r#"
+            [players]
+            numbers = [1, 2]
+            plugin = "OpenDeck.clap"
+            [mixer]
+            plugin = "m"
+        "#).unwrap();
+        c.resolve_players().unwrap();
+        c.resolve_net_auto().unwrap();
+        assert_eq!(c.decks.iter().map(|d| (d.follow, d.hotplug)).collect::<Vec<_>>(), [(Some(1), true), (Some(2), true)]);
+        assert_eq!(c.mixer.as_ref().unwrap().inputs, [0, 1]);
+        assert_eq!(c.net_input, ["0.0.0.0:5004", "0.0.0.0:5006"]);
+        assert_eq!(c.decks.iter().map(|d| d.input).collect::<Vec<_>>(), [Some([0, 1]), Some([2, 3])]);
+        // One player: the default inputs [0, 1] shrink to the deck there is.
+        let mut one: Config = toml::from_str("[players]\nnumbers = [2]\nplugin = \"x\"\n[mixer]\nplugin = \"m\"").unwrap();
+        one.resolve_players().unwrap();
+        assert_eq!(one.mixer.unwrap().inputs, [0]);
+        for bad in ["numbers = [7]", "numbers = [1, 2, 3, 4]", "numbers = []"] {
+            let mut c: Config = toml::from_str(&format!("[players]\n{bad}\nplugin = \"x\"")).unwrap();
+            assert!(c.resolve_players().is_err(), "{bad}");
+        }
     }
 
     /// "auto": a port by player number, inputs in deck order; decks that

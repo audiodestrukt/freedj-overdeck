@@ -173,8 +173,28 @@ warning, rather than mixed in. `net_latency_ms` (60) is how much of each stream 
 against the network's jitter: raise it if the log shows underruns over
 Wi-Fi. That adds to the R36's own output latency (about 21 ms).
 
+### Players that come and go
+
+`demos/handheld-players.toml` doesn't fix the players: its `[players]`
+makes a FOLLOW deck for player 1 and player 2, each hidden until that
+player is on the network. Plug an XDJ in and, within a couple of seconds
+of its first Link keep-alive, its channel appears in the mixer view and
+its deck joins the deck view (◄ ►); unplug it and both go about five
+seconds after its last. With no player on the network, the screen says
+so. Start each player's stream as above (a player forgets it when it
+restarts).
+
+At most three numbers: each FOLLOW deck takes a Link player number of its
+own (to ask the player's database), and Link has six. A deck whose player
+isn't there loads nothing, so it costs little memory, and it doesn't draw.
+
+Only the deck on screen draws: the handheld tells each deck when it is
+showing it (the display contract's watch count), and the others skip
+their frames. In the mixer view no deck draws.
+
 Two decks each drawing their screen in software is about twice the CPU
-of one. If the audio report shows gaps, set `display = false`: the
+of one. Only the one on screen draws now, but a deck that is loading a
+track still works hard (about half a core while it fetches and decodes). If the audio report shows gaps, set `display = false`: the
 handheld then shows the mixer view only.
 
 ## Limits

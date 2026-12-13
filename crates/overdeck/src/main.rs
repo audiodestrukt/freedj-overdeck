@@ -20,6 +20,7 @@ mod engine;
 mod input;
 mod net_in;
 mod panel;
+mod presence;
 mod levels;
 mod stats;
 
@@ -250,8 +251,11 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
     let mut views: Vec<panel::DeckView> = h.decks.iter().map(|d| panel::DeckView {
         title: d.cfg.track.as_deref().map(track_title).unwrap_or_else(|| "(no track)".into()),
         plugin: d.inst.name(),
+        present: !d.cfg.hotplug,
         ..Default::default()
     }).collect();
+    // `[players]`: who is on Link, so their decks come and go.
+    let presence = h.decks.iter().any(|d| d.cfg.hotplug).then(presence::Presence::start);
     let mut last_tick = Instant::now();
     let t0 = Instant::now();
     let mut inputs = Vec::new();
@@ -319,6 +323,11 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         last_tick = Instant::now();
         for (i, v) in views.iter_mut().enumerate() {
             while let Ok(b) = bands[i].pop() { v.cols.push(b); }
+            if let (Some(p), Some(n)) = (&presence, h.decks[i].cfg.follow.filter(|_| h.decks[i].cfg.hotplug)) {
+                let now = p.present(n);
+                if now != v.present { log::info!("overdeck: player {n} {} (deck {i})", if now { "joined: its channel is on the screen" } else { "left: its channel is hidden" }); }
+                v.present = now;
+            }
             let inst = &h.decks[i].inst;
             v.playing = inst.param("Play").and_then(|p| inst.get_value(p.id)).is_some_and(|x| x > 0.5);
             if let Some(p) = inst.param("Pitch") {
