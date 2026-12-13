@@ -19,10 +19,11 @@ pub fn open_live(cfg: &Config, eng: &mut Engine) -> Result<Option<cpal::Stream>>
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let need = cfg.input_channels();
     if need == 0 { return Ok(None); }
-    if let Some(addr) = &cfg.net_input {
-        if need > 2 { log::warn!("net_input carries 2 channels; decks read up to {need}"); }
-        let r = crate::net_in::open(addr, cfg.sample_rate, cfg.net_latency_ms)?;
-        eng.set_input(Input::Net(r), cfg.block as usize * 4);
+    if !cfg.net_input.is_empty() {
+        let n = cfg.net_input.len();
+        if need > 2 * n { log::warn!("net_input: {n} stream(s) carry {} channels; decks read up to {need}", 2 * n); }
+        let rx = cfg.net_input.iter().map(|a| crate::net_in::open(a, cfg.sample_rate, cfg.net_latency_ms)).collect::<Result<Vec<_>>>()?;
+        eng.set_input(Input::Net { rx, scratch: Vec::new() }, cfg.block as usize * 4);
         return Ok(None);
     }
     let host = cpal::default_host();

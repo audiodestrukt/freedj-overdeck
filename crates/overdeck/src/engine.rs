@@ -37,8 +37,17 @@ pub enum Input {
     Live { rx: rtrb::Consumer<f32>, channels: usize },
     /// `overdeck render`: a file, looped.
     File { samples: Vec<f32>, channels: usize, pos: usize },
-    /// `net_input`: an RTP stream, resampled to this clock (`net_in.rs`).
-    Net(crate::net_in::Receiver),
+    /// `net_input`: RTP streams, each resampled to this clock
+    /// (`net_in.rs`); stream k is channels 2k, 2k+1.  `scratch`: one
+    /// stream's block, before it is spread into place.
+    Net { rx: Vec<crate::net_in::Receiver>, scratch: Vec<f32> },
+}
+
+impl Input {
+    /// Interleaved channels.
+    pub fn channels(&self) -> usize {
+        match self { Input::Live { channels, .. } | Input::File { channels, .. } => *channels, Input::Net { rx, .. } => 2 * rx.len() }
+    }
 }
 
 /// A deck's audio input ports: how many it declares (it gets exactly that
@@ -185,8 +194,10 @@ impl Engine {
 
     /// The device's input (main thread, before the engine starts).
     pub fn set_input(&mut self, input: Input, max_block: usize) {
-        let ch = match &input { Input::Live { channels, .. } | Input::File { channels, .. } => *channels, Input::Net(_) => 2 };
+        let ch = input.channels();
         self.in_block = vec![0.0; max_block * ch];
+        let mut input = input;
+        if let Input::Net { scratch, .. } = &mut input { *scratch = vec![0.0; max_block * 2]; }
         self.input = Some(input);
     }
 
@@ -196,7 +207,7 @@ impl Engine {
     /// oldest, so the input's latency stays bounded.
     fn read_input(&mut self, frames: usize) {
         let Some(input) = &mut self.input else { return };
-        let ch = match input { Input::Live { channels, .. } | Input::File { channels, .. } => (*channels).max(1), Input::Net(_) => 2 };
+        let ch = input.channels().max(1);
         let want = frames * ch;
         if self.in_block.len() < want { self.in_block.resize(want, 0.0); }   // a device breaking its block size: once
         let blk = &mut self.in_block[..want];
@@ -217,7 +228,16 @@ impl Engine {
                 }
                 blk[got..].fill(0.0);
             }
-            Input::Net(r) => r.pull(blk, frames),
+            Input::Net { rx, scratch } => {
+                if scratch.len() < frames * 2 { scratch.resize(frames * 2, 0.0); }   // a device breaking its block size: once
+                for (k, r) in rx.iter_mut().enumerate() {
+                    r.pull(scratch, frames);
+                    for f in 0..frames {
+                        blk[f * ch + 2 * k] = scratch[f * 2];
+                        blk[f * ch + 2 * k + 1] = scratch[f * 2 + 1];
+                    }
+                }
+            }
             Input::File { samples, pos, .. } => {
                 for v in blk.iter_mut() {
                     *v = if samples.is_empty() { 0.0 } else { let x = samples[*pos]; *pos = (*pos + 1) % samples.len(); x };
@@ -339,5 +359,33 @@ fn add(out: &mut [f32], channels: usize, route: &Route, l: &[f32], r: &[f32]) {
     for f in 0..l.len() {
         out[f * channels + route.out[0]] += l[f] * route.gain;
         out[f * channels + route.out[1]] += r[f] * route.gain;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net_in::Receiver;
+    use std::sync::Arc;
+
+    /// A receiver with `frames` frames of (l, r) already queued.
+    fn queued(l: f32, r: f32, frames: usize) -> Receiver {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(frames * 2 + 16);
+        for _ in 0..frames { tx.push(l).unwrap(); tx.push(r).unwrap(); }
+        Receiver::new(rx, 48_000, 1.0, Arc::new(crate::net_in::Stats::default()))
+    }
+
+    /// Two network streams: the first on channels 0 and 1, the second on 2 and 3.
+    #[test]
+    fn net_streams_land_on_their_own_channels() {
+        let (clock, _) = crate::clock::Clock::new(&crate::clock::ClockCfg::default(), 48_000);
+        let (mut eng, _, _) = Engine::new(clock, vec![], vec![], vec![], None, 2, 64, 48_000);
+        eng.set_input(Input::Net { rx: vec![queued(0.1, 0.2, 4800), queued(0.3, 0.4, 4800)], scratch: Vec::new() }, 64);
+        assert_eq!(eng.input.as_ref().unwrap().channels(), 4);
+        for _ in 0..3 { eng.read_input(64); }
+        for f in 0..64 {
+            let got = &eng.in_block[f * 4..f * 4 + 4];
+            for (g, w) in got.iter().zip([0.1, 0.2, 0.3, 0.4]) { assert!((g - w).abs() < 1e-4, "frame {f}: {got:?}"); }
+        }
     }
 }

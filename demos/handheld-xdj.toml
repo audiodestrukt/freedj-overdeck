@@ -1,0 +1,29 @@
+# The handheld as a digital mixer for two XDJ-1000MK2s, their audio over
+# the network (AES67: RTP L24, 48 kHz).  Each player is a FOLLOW deck: its
+# waveform and playhead over Pro DJ Link, its audio from its own stream.
+# On each player (freedj-xdj), send to the handheld, each to its own port:
+#   python3 host/xdj_freedj.py aes67 <handheld's IP> 5004    # player 1
+#   python3 host/xdj_freedj.py aes67 <handheld's IP> 5006    # player 2
+# Set `follow` to the players' numbers (1-6) if they differ.
+panel   = true
+screen  = "handheld"
+display = true          # each deck draws its screen; false saves CPU
+block   = 256
+sample_rate = 48000     # the streams' rate: keep 48000
+net_input = ["0.0.0.0:5004", "0.0.0.0:5006"]   # stream k: inputs 2k, 2k+1
+net_latency_ms = 60     # queued against Wi-Fi's jitter
+
+[[deck]]                # A: player 1
+plugin = "OpenDeck.clap"
+follow = 1
+input  = [0, 1]
+
+[[deck]]                # B: player 2
+plugin = "OpenDeck.clap"
+follow = 2
+input  = [2, 3]
+
+[mixer]
+plugin = "OverdeckMixer.clap"
+inputs = [0, 1]
+out    = [0, 1]

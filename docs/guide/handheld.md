@@ -140,6 +140,41 @@ because SDL doesn't read it by itself. `SDL_GAMECONTROLLERCONFIG_FILE`
 names another file. A pad with no mapping is logged with its GUID. A
 keyboard works too: arrows, Q / W, Space, C, R, D (view), Esc.
 
+## As a mixer for XDJ-1000MK2s
+
+The handheld mixes real players whose audio comes over the network
+(AES67), with no audio interface: `demos/handheld-xdj.toml`. Each player
+is a FOLLOW deck: its waveform and playhead come over Pro DJ Link, its
+audio from its own stream.
+
+1. The handheld and the players on one network. Pro DJ Link needs the
+   handheld on the players' network (a USB Ethernet adapter on the OTG
+   port, or Wi-Fi on the same LAN).
+2. Copy `demos/handheld-xdj.toml` to `/storage/overdeck/handheld.toml`
+   (the config the Ports launcher runs). Set `follow` to the players'
+   numbers.
+3. On each player (freedj-xdj), send its audio to the handheld, each to
+   its own port:
+
+   ```sh
+   python3 host/xdj_freedj.py aes67 <handheld's IP> 5004    # player 1
+   python3 host/xdj_freedj.py aes67 <handheld's IP> 5006    # player 2
+   ```
+
+4. Ports → Overdeck. The log says `net_input 0.0.0.0:5004: RTP from …`
+   when a stream arrives, and warns of lost packets and underruns every
+   10 seconds while there are any.
+
+Each stream locks onto the first player it hears. A second player sent
+to the same port is ignored, with a warning, rather than mixed into the
+first. `net_latency_ms` (60) is how much of each stream is queued
+against the network's jitter: raise it if the log shows underruns over
+Wi-Fi. That adds to the R36's own output latency (about 21 ms).
+
+Two decks each drawing their screen in software is about twice the CPU
+of one. If the audio report shows gaps, set `display = false`: the
+handheld then shows the mixer view only.
+
 ## Limits
 
 - One deck on screen at a time. The deck draws its screen at 640×375,

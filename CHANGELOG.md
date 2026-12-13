@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- **Several AES67 streams in at once**: `net_input` takes a list of
+  addresses, one stream each; stream k is inputs 2k and 2k+1. Two XDJs,
+  each sending to its own port, are two FOLLOW decks on the mixer with
+  no audio interface (`demos/handheld-xdj.toml`, on the handheld).
 - A Ports menu entry for the handheld that doesn't depend on the ROMs card
   (`tools/handheld`). Overdeck, its config, its track and its log stay on
   internal storage (`/storage/overdeck`), and a boot service copies the
@@ -116,6 +120,9 @@
 - `[[automate]]` can set a choice parameter (an enum) by its index.
 
 ### Fixed
+- Two players sending to one `net_input` port no longer mix into one
+  queue (garbled audio): a stream hears only the first sender, and warns
+  of any other.
 - A sound card that refuses the configured block (ALSA on an R36S
   handheld: `snd_pcm_hw_params_set_buffer_size` failed) no longer stops
   `overdeck run`. It falls back to the device's own buffer size and renders

@@ -19,7 +19,7 @@ inputs) 1 and 2.
 | `display` | `false` | Decks draw into the screen instead of opening their own windows. `--aio` turns it on and `--windows` turns it off. On a handheld, it shows each deck's own screen |
 | `dock` | `false` | Put the decks' own windows side by side. A stopgap, for when `display` is off |
 | `render_input` | none | `render` only: a WAV that stands in for the device's input, so a test can feed a deck timecode |
-| `net_input` | none | the input from the network instead of a sound card: an RTP L24 stereo 48 kHz stream (AES67's format) on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`; its channels are inputs 0 and 1. Resampled to the output's clock. See `demos/xdj-network.toml` |
+| `net_input` | none | the input from the network instead of a sound card: RTP L24 stereo 48 kHz streams (AES67's format), one per address, on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`. One address or a list: stream k is inputs 2k and 2k+1, so two players are `["0.0.0.0:5004", "0.0.0.0:5006"]` with `input = [0, 1]` and `input = [2, 3]`. Each stream hears only the first sender it gets; give each player its own port. Resampled to the output's clock. See `demos/xdj-network.toml`, `demos/handheld-xdj.toml` |
 | `net_latency_ms` | 60 | how much of the network input is queued against its jitter |
 
 ## `[[deck]]`, once per deck

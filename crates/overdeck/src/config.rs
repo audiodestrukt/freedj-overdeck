@@ -58,13 +58,15 @@ pub struct Config {
     /// channels are the input channels `input = [a, b]` picks from), so a
     /// test can feed a deck timecode without an interface.
     pub render_input: Option<String>,
-    /// The input from the network instead of a sound card: an RTP L24
-    /// stereo stream at 48 kHz (AES67's format) on this address,
-    /// "0.0.0.0:5004" or a multicast group "239.69.0.1:5004".  Its two
-    /// channels are input channels 0 and 1, so a deck takes it with
-    /// `input = [0, 1]`: a real player's audio, sent by the player
-    /// (freedj-xdj's `aes67` command on an XDJ-1000MK2).
-    pub net_input: Option<String>,
+    /// The input from the network instead of a sound card: RTP L24
+    /// stereo streams at 48 kHz (AES67's format), one per address,
+    /// "0.0.0.0:5004" or a multicast group "239.69.0.1:5004"; one address
+    /// or a list.  Stream k is input channels 2k and 2k+1, so the first
+    /// is `input = [0, 1]`, the second `input = [2, 3]`: real players'
+    /// audio, each sent by its player (freedj-xdj's `aes67` command on an
+    /// XDJ-1000MK2, each to its own port).
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub net_input: Vec<String>,
     /// How much of the network input to keep queued against its jitter, ms.
     #[serde(default = "net_latency")]
     pub net_latency_ms: f64,
@@ -188,6 +190,14 @@ impl Target {
 fn default_out() -> [usize; 2] { [0, 1] }
 fn net_latency() -> f64 { 60.0 }
 
+/// A string or a list of them.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany { One(String), Many(Vec<String>) }
+    Ok(match OneOrMany::deserialize(d)? { OneOrMany::One(s) => vec![s], OneOrMany::Many(v) => v })
+}
+
 fn one() -> f32 { 1.0 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -262,5 +272,29 @@ impl Config {
     pub fn channels(&self) -> usize {
         self.decks.iter().filter_map(|d| self.deck_out(d)).chain(self.mixer.iter().flat_map(|m| std::iter::once(m.out).chain(m.phones)))
             .flatten().max().map_or(2, |m| (m + 1).max(2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn net_input_is_one_address_or_a_list() {
+        let one: Config = toml::from_str(r#"net_input = "0.0.0.0:5004""#).unwrap();
+        assert_eq!(one.net_input, ["0.0.0.0:5004"]);
+        let two: Config = toml::from_str(r#"net_input = ["0.0.0.0:5004", "0.0.0.0:5006"]"#).unwrap();
+        assert_eq!(two.net_input, ["0.0.0.0:5004", "0.0.0.0:5006"]);
+        let none: Config = toml::from_str("").unwrap();
+        assert!(none.net_input.is_empty());
+    }
+
+    /// The two-XDJ handheld demo: each player's stream on its own inputs.
+    #[test]
+    fn handheld_xdj_demo_parses() {
+        let c: Config = toml::from_str(include_str!("../../../demos/handheld-xdj.toml")).unwrap();
+        assert_eq!(c.net_input.len(), 2);
+        assert_eq!(c.decks.iter().map(|d| d.input).collect::<Vec<_>>(), [Some([0, 1]), Some([2, 3])]);
+        assert_eq!(c.input_channels(), 4);
     }
 }

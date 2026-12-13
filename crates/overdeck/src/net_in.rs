@@ -155,12 +155,24 @@ pub fn open(addr: &str, rate: u32, latency_ms: f64) -> anyhow::Result<Receiver> 
     std::thread::Builder::new().name("overdeck-net-in".into()).spawn(move || {
         let mut buf = [0u8; 2048];
         let mut next_ts = None;
+        // The first sender's address: packets from any other are dropped,
+        // so two players sent to one port can't mix into one queue.
+        let mut sender: Option<std::net::IpAddr> = None;
+        let mut others = 0u64;
         let mut last_log = std::time::Instant::now();
         let mut logged = (0u64, 0u64, 0u64);
         loop {
             match sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
-                    if next_ts.is_none() { log::info!("net_input: RTP from {from}"); }
+                    match sender {
+                        None => { sender = Some(from.ip()); log::info!("net_input {a}: RTP from {from}"); }
+                        Some(ip) if ip != from.ip() => {
+                            if others == 0 { log::warn!("net_input {a}: {from} is sending too; only {ip} is heard (give each player its own port)"); }
+                            others += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
                     push_packet(&buf[..n], &mut next_ts, &mut tx, &st);
                 }
                 Err(e) => { log::error!("net_input: {e}"); return; }
