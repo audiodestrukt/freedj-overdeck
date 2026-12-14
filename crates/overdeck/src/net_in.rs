@@ -12,6 +12,15 @@
 //! at a ratio within ±0.2 % of 1 is inaudible.  A gap in the RTP
 //! timestamps (lost packets) is filled with silence so the timing holds;
 //! a queue run dry refills to the target before it plays again.
+//!
+//! Senders come and go while the mixer runs: a player rebooted (or its
+//! stream restarted) starts a new stream with a new SSRC and a timestamp
+//! anywhere, so a new SSRC, or a timestamp more than 100 ms behind the one
+//! expected, is a new stream and is followed from its first packet (only
+//! a packet a little late is dropped as late).  A port is held by the
+//! first sender heard, but once it has been silent for a second the next
+//! sender takes the port (a player back with another address, or another
+//! player given that number).
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,37 +52,81 @@ fn l24(b: &[u8]) -> f32 {
     v as f32 / 8_388_608.0
 }
 
-/// One RTP packet's payload into the queue; `next_ts` is the timestamp
-/// expected next (None: the first packet).  Gaps up to 100 ms are filled
-/// with silence; packets from before `next_ts` (late or repeated) skipped.
-pub fn push_packet(p: &[u8], next_ts: &mut Option<u32>, tx: &mut rtrb::Producer<f32>, stats: &Stats) {
-    if p.len() < 12 || p[0] >> 6 != 2 { return; }
+/// Where a stream is: the timestamp expected next and its SSRC (None
+/// before the first packet).
+#[derive(Default)]
+pub struct Stream {
+    next_ts: Option<u32>,
+    ssrc: Option<u32>,
+}
+
+/// Up to this many frames behind the expected timestamp a packet is late
+/// (dropped); further back, the sender restarted.  Also the longest gap
+/// filled with silence.
+const LATE_FRAMES: i32 = 4800;
+
+/// One RTP packet's payload into the queue.  Gaps up to 100 ms are filled
+/// with silence; packets a little before the expected timestamp (late or
+/// repeated) are skipped.  True when the packet started a new stream (the
+/// sender restarted: a new SSRC, or its timestamps went back).
+pub fn push_packet(p: &[u8], st: &mut Stream, tx: &mut rtrb::Producer<f32>, stats: &Stats) -> bool {
+    if p.len() < 12 || p[0] >> 6 != 2 { return false; }
     let cc = (p[0] & 0x0F) as usize;
     let mut off = 12 + 4 * cc;
     if p[0] & 0x10 != 0 {                                    // a header extension
-        if p.len() < off + 4 { return; }
+        if p.len() < off + 4 { return false; }
         off += 4 + 4 * u16::from_be_bytes([p[off + 2], p[off + 3]]) as usize;
     }
     let mut end = p.len();
     if p[0] & 0x20 != 0 { end = end.saturating_sub(*p.last().unwrap() as usize); }   // padding
-    if end <= off { return; }
+    if end <= off { return false; }
     let pay = &p[off..end];
     let frames = pay.len() / 6;
     let ts = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
-    if let Some(n) = *next_ts {
+    let ssrc = u32::from_be_bytes([p[8], p[9], p[10], p[11]]);
+    let mut restarted = false;
+    if st.ssrc.is_some_and(|s| s != ssrc) { st.next_ts = None; restarted = true; }
+    st.ssrc = Some(ssrc);
+    if let Some(n) = st.next_ts {
         let d = ts.wrapping_sub(n) as i32;
-        if d < 0 { return; }                                 // late or repeated
-        if d > 0 && d <= 4800 {
+        if d < -LATE_FRAMES { restarted = true; }            // back further than late: a new stream
+        else if d < 0 { return false; }                      // late or repeated
+        else if d > 0 && d <= LATE_FRAMES {
             stats.lost.fetch_add(d as u64, Ordering::Relaxed);
             for _ in 0..d * 2 { let _ = tx.push(0.0); }
         }
     }
-    *next_ts = Some(ts.wrapping_add(frames as u32));
+    st.next_ts = Some(ts.wrapping_add(frames as u32));
     stats.packets.fetch_add(1, Ordering::Relaxed);
     for f in pay.chunks_exact(6) {
         if tx.slots() < 2 { break; }                         // a full queue: the reader is gone or far behind
         let _ = tx.push(l24(&f[0..3]));
         let _ = tx.push(l24(&f[3..6]));
+    }
+    restarted
+}
+
+/// Which sender a port listens to: the first heard, until it has been
+/// silent for `SENDER_TIMEOUT`; then whoever sends next.
+pub struct SenderGate {
+    held: Option<(std::net::IpAddr, std::time::Instant)>,
+}
+
+/// A sender silent this long gives up its port.
+const SENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[derive(Debug, PartialEq)]
+pub enum Gate { First, Same, Switched(std::net::IpAddr), Other(std::net::IpAddr) }
+
+impl SenderGate {
+    pub fn new() -> Self { SenderGate { held: None } }
+    pub fn check(&mut self, from: std::net::IpAddr, now: std::time::Instant) -> Gate {
+        match self.held {
+            None => { self.held = Some((from, now)); Gate::First }
+            Some((ip, _)) if ip == from => { self.held = Some((from, now)); Gate::Same }
+            Some((ip, last)) if now.duration_since(last) >= SENDER_TIMEOUT => { self.held = Some((from, now)); Gate::Switched(ip) }
+            Some((ip, _)) => Gate::Other(ip),
+        }
     }
 }
 
@@ -154,26 +207,33 @@ pub fn open(addr: &str, rate: u32, latency_ms: f64) -> anyhow::Result<Receiver> 
     let st = Arc::clone(&stats);
     std::thread::Builder::new().name("overdeck-net-in".into()).spawn(move || {
         let mut buf = [0u8; 2048];
-        let mut next_ts = None;
-        // The first sender's address: packets from any other are dropped,
-        // so two players sent to one port can't mix into one queue.
-        let mut sender: Option<std::net::IpAddr> = None;
+        let mut stream = Stream::default();
+        // One sender at a time, so two players sent to one port can't mix
+        // into one queue; a silent one gives the port up.
+        let mut gate = SenderGate::new();
         let mut others = 0u64;
         let mut last_log = std::time::Instant::now();
         let mut logged = (0u64, 0u64, 0u64);
         loop {
             match sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
-                    match sender {
-                        None => { sender = Some(from.ip()); log::info!("net_input {a}: RTP from {from}"); }
-                        Some(ip) if ip != from.ip() => {
+                    match gate.check(from.ip(), std::time::Instant::now()) {
+                        Gate::First => log::info!("net_input {a}: RTP from {from}"),
+                        Gate::Switched(was) => {
+                            log::info!("net_input {a}: {was} went quiet; now RTP from {from}");
+                            stream = Stream::default();
+                            others = 0;
+                        }
+                        Gate::Other(ip) => {
                             if others == 0 { log::warn!("net_input {a}: {from} is sending too; only {ip} is heard (give each player its own port)"); }
                             others += 1;
                             continue;
                         }
-                        _ => {}
+                        Gate::Same => {}
                     }
-                    push_packet(&buf[..n], &mut next_ts, &mut tx, &st);
+                    if push_packet(&buf[..n], &mut stream, &mut tx, &st) {
+                        log::info!("net_input {a}: {from} restarted its stream; following it");
+                    }
                 }
                 Err(e) => { log::error!("net_input: {e}"); return; }
             }
@@ -215,7 +275,7 @@ mod tests {
         let stats = Arc::new(Stats::default());
         let mut r = Receiver::new(rx, 48_000, 40.0, Arc::clone(&stats));
         let sender_rate = 48_000.0 * (1.0 + ppm * 1e-6);
-        let (mut sent, mut seq, mut next_ts) = (0u32, 0u16, None);
+        let (mut sent, mut seq, mut next_ts) = (0u32, 0u16, Stream::default());
         let mut out = vec![0.0; 512];
         let mut tail: Vec<f32> = Vec::new();
         let blocks = 48_000 * 60 / 256;                       // a minute
@@ -262,6 +322,54 @@ mod tests {
         let (s, _, _, _) = run(0.0, 500);
         assert!(s.lost.load(Ordering::Relaxed) >= 192 * 10, "lost {}", s.lost.load(Ordering::Relaxed));
         assert!(s.underruns.load(Ordering::Relaxed) <= 1);
+    }
+
+    /// Frames queued after pushing `packets` 192-frame packets of 0.5 from
+    /// timestamp `ts`, SSRC `ssrc`, into `st`.
+    fn push_run(st: &mut Stream, tx: &mut rtrb::Producer<f32>, stats: &Stats, ts: u32, ssrc: u32, packets: u32) -> bool {
+        let mut restarted = false;
+        for i in 0..packets {
+            let mut p = packet(i as u16, ts.wrapping_add(i * 192), &[0.5; 384]);
+            p[8..12].copy_from_slice(&ssrc.to_be_bytes());
+            restarted |= push_packet(&p, st, tx, stats);
+        }
+        restarted
+    }
+
+    #[test]
+    fn a_restarted_sender_is_followed_whatever_its_new_timestamp() {
+        // A player reboots: a new SSRC and a timestamp far behind the old one.
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(48_000 * 4);
+        let stats = Stats::default();
+        let mut st = Stream::default();
+        assert!(!push_run(&mut st, &mut tx, &stats, 3_000_000_000, 7, 10));
+        assert!(push_run(&mut st, &mut tx, &stats, 1_000, 8, 10), "a new SSRC is a new stream");
+        assert_eq!(rx.slots(), 2 * 192 * 20, "both runs queued");
+        // The same SSRC, timestamps a second back (the sender's clock reset): followed too.
+        assert!(push_run(&mut st, &mut tx, &stats, (1_000u32 + 10 * 192).wrapping_sub(48_000), 8, 10));
+        assert_eq!(rx.slots(), 2 * 192 * 30);
+    }
+
+    #[test]
+    fn a_packet_a_little_late_is_still_dropped() {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(48_000 * 4);
+        let stats = Stats::default();
+        let mut st = Stream::default();
+        push_run(&mut st, &mut tx, &stats, 10_000, 1, 10);
+        assert!(!push_run(&mut st, &mut tx, &stats, 10_000 + 5 * 192, 1, 1), "a repeat is not a restart");
+        assert_eq!(rx.slots(), 2 * 192 * 10, "and is not queued");
+    }
+
+    #[test]
+    fn a_silent_sender_gives_up_its_port() {
+        let (a, b): (std::net::IpAddr, std::net::IpAddr) = ("192.168.68.66".parse().unwrap(), "192.168.68.70".parse().unwrap());
+        let t0 = std::time::Instant::now();
+        let mut g = SenderGate::new();
+        assert_eq!(g.check(a, t0), Gate::First);
+        assert_eq!(g.check(b, t0 + std::time::Duration::from_millis(100)), Gate::Other(a), "two at once: the first keeps it");
+        assert_eq!(g.check(a, t0 + std::time::Duration::from_millis(500)), Gate::Same);
+        assert_eq!(g.check(b, t0 + std::time::Duration::from_millis(1600)), Gate::Switched(a), "a quiet for 1.1 s: b takes it");
+        assert_eq!(g.check(a, t0 + std::time::Duration::from_millis(1700)), Gate::Other(b));
     }
 
     #[test]
