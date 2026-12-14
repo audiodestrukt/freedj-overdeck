@@ -11,6 +11,7 @@
 //! it polls the surface drivers, maps ODP to each deck, and runs the
 //! plugins' main-thread callbacks.  The audio thread owns the processors.
 
+mod beats;
 mod clock;
 mod config;
 mod control;
@@ -102,6 +103,9 @@ struct Host {
     screens: Option<Screens>,
     /// The clock, as the main thread sees it (set when the engine is made).
     clock: Option<Arc<clock::Shared>>,
+    /// The Pro DJ Link players' beats (with a FOLLOW deck or the clock
+    /// following them).
+    beats: Option<Arc<beats::Latest>>,
     /// The meters (set when the engine is made).
     levels: Option<Arc<levels::Levels>>,
 }
@@ -177,7 +181,7 @@ fn host(cfg: &Config) -> Result<Host> {
         }
         None => None,
     };
-    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens, clock: None, levels: None })
+    Ok(Host { decks, fx, mixer, panel: cfg.panel, screen: cfg.screen.clone(), screens, clock: None, beats: None, levels: None })
 }
 
 impl Host {
@@ -202,7 +206,18 @@ fn engine(cfg: &Config, h: &mut Host) -> (Engine, Sender, Vec<rtrb::Consumer<eng
         proc: inst.processor(), inputs: m.inputs.clone(), ports: inst.input_ports(), route: Route { out: m.out, gain: 1.0 },
         phones: m.phones.map(|out| Route { out, gain: 1.0 }),
     });
-    let (clock, shared) = clock::Clock::new(&cfg.clock, cfg.sample_rate);
+    let (mut clock, shared) = clock::Clock::new(&cfg.clock, cfg.sample_rate);
+    // The players' beats: for the clock to follow, and for whether each
+    // FOLLOW deck's player is playing (its channel's PLAY / STOP).
+    if cfg.follows_prodj() || h.decks.iter().any(|d| d.cfg.follow.is_some()) {
+        h.beats = beats::start();
+    }
+    if let (true, Some(b)) = (cfg.follows_prodj(), &h.beats) {
+        // The players' audio comes the network input's queue late.
+        let delay = if cfg.net_input.is_empty() { 0.0 } else { cfg.net_latency_ms };
+        clock.follow_prodj(Arc::clone(b), std::time::Duration::from_secs_f64(delay.max(0.0) / 1000.0));
+        log::info!("clock: following the players' beats");
+    }
     h.clock = Some(shared);
     let (mut eng, tx, bands) = Engine::new(clock, procs, inserts, routes, mixer, cfg.channels(), cfg.block as usize * 4, cfg.sample_rate);
     eng.set_deck_inputs(input::deck_inputs(cfg, h.decks.iter().map(|d| d.inst.input_ports())));
@@ -329,7 +344,12 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
                 v.present = now;
             }
             let inst = &h.decks[i].inst;
-            v.playing = inst.param("Play").and_then(|p| inst.get_value(p.id)).is_some_and(|x| x > 0.5);
+            // A FOLLOW deck plays nothing itself: its player is playing while
+            // it sends beats.  Any other deck: its Play.
+            v.playing = match (&h.beats, h.decks[i].cfg.follow) {
+                (Some(b), Some(n)) => b.playing(n),
+                _ => inst.param("Play").and_then(|p| inst.get_value(p.id)).is_some_and(|x| x > 0.5),
+            };
             if let Some(p) = inst.param("Pitch") {
                 if let Some(x) = inst.get_value(p.id) { v.pitch = inst.value_to_text(p.id, x).unwrap_or_default(); }
             }

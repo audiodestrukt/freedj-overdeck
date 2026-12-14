@@ -184,9 +184,15 @@ seconds after its last. With no player on the network, the screen says
 so. Start each player's stream as above (a player forgets it when it
 restarts).
 
-At most three numbers: each FOLLOW deck takes a Link player number of its
-own (to ask the player's database), and Link has six. A deck whose player
-isn't there loads nothing, so it costs little memory, and it doesn't draw.
+The decks share one Link player number: the first claims it (to be sent
+the players' status and to ask their databases) and the others use it, so
+the handheld takes one slot of the four a network with an XDJ-1000MK2
+allows, however many players it follows. A deck whose player isn't there
+loads nothing, so it costs little memory, and it doesn't draw.
+
+The clock follows the players (`[clock] follow`, on with `[players]`):
+the header's tempo and beat are the playing player's, and they stop when
+nothing plays, as every tempo-synced plugin does with them.
 
 Only the deck on screen draws: the handheld tells each deck when it is
 showing it (the display contract's watch count), and the others skip

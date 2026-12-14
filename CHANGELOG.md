@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **The clock follows the players** (`[clock] follow = "prodj"`, on with `[players]`): the tempo and beat of the player beating, stopped when none plays, so the handheld's header and every tempo-synced plugin go with the players instead of a free-running 120.
 - **Players that come and go** (`[players]`): a FOLLOW deck for each
   player number listed, shown on the screen only while that player is on
   Pro DJ Link. Overdeck hears the players' keep-alives itself; plug an XDJ

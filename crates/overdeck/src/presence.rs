@@ -38,13 +38,13 @@ pub fn keepalive_player(d: &[u8]) -> Option<u8> {
 }
 
 /// Whether `ip` is one of this machine's addresses: binding to it works only if so.
-fn is_local(ip: Ipv4Addr, cache: &mut HashMap<Ipv4Addr, bool>) -> bool {
+pub(crate) fn is_local(ip: Ipv4Addr, cache: &mut HashMap<Ipv4Addr, bool>) -> bool {
     *cache.entry(ip).or_insert_with(|| ip.is_loopback() || UdpSocket::bind(SocketAddrV4::new(ip, 0)).is_ok())
 }
 
 /// A UDP socket on `port` that shares it (SO_REUSEADDR + SO_REUSEPORT), so
 /// the decks' own sockets on it keep working.
-fn shared_socket(port: u16) -> std::io::Result<UdpSocket> {
+pub(crate) fn shared_socket(port: u16) -> std::io::Result<UdpSocket> {
     #[cfg(unix)]
     unsafe {
         use std::os::fd::FromRawFd;

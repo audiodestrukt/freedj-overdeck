@@ -21,7 +21,7 @@ inputs) 1 and 2.
 | `render_input` | none | `render` only: a WAV that stands in for the device's input, so a test can feed a deck timecode |
 | `net_input` | none | the input from the network instead of a sound card: RTP L24 stereo streams (AES67's format) at `sample_rate`, one per address, on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`. An XDJ running freedj-xdj sends its DAC's 44.1 kHz, so set `sample_rate = 44100` for it (at the wrong rate the input starves and glitches). One address or a list: stream k is inputs 2k and 2k+1, so two players are `["0.0.0.0:5004", "0.0.0.0:5006"]` with `input = [0, 1]` and `input = [2, 3]`. Or `"auto"`: each FOLLOW deck with no `input` gets its player's stream, on port 5002 + 2 × the player number (player 1 on 5004, 2 on 5006), where freedj-xdj sends when given no port. Each stream hears only the first sender it gets. The sender's clock drift is followed. See `demos/xdj-network.toml`, `demos/handheld-xdj.toml` |
 | `net_latency_ms` | 60 | how much of the network input is queued against its jitter |
-| `[players]` | none | players that come and go: a FOLLOW deck for each of `numbers` (default `[1, 2]`, at most three: each deck takes a Link number of its own) with `plugin`, after any `[[deck]]`s and on the mixer. A deck shows on the screen (its channel, its deck view) only while its player is on Pro DJ Link, heard by its keep-alives; plug a player in and its channel appears. Their audio comes from the network by player number (`net_input = "auto"`) unless `net_input` says otherwise. See `demos/handheld-players.toml` |
+| `[players]` | none | players that come and go: a FOLLOW deck for each of `numbers` (default `[1, 2]`; the decks share one Link number, so the handheld takes one slot however many it follows) with `plugin`, after any `[[deck]]`s and on the mixer. A deck shows on the screen (its channel, its deck view) only while its player is on Pro DJ Link, heard by its keep-alives; plug a player in and its channel appears. Their audio comes from the network by player number (`net_input = "auto"`) unless `net_input` says otherwise. See `demos/handheld-players.toml` |
 
 ## `[[deck]]`, once per deck
 
@@ -86,6 +86,7 @@ is the channel, A to D:
 | `link` | `false` | Join Ableton Link |
 | `start_stop` | `false` | Follow Link's start and stop |
 | `latency_ms` | none | The output latency, measured. Without it Overdeck uses the device's report, or two blocks if the device reports none (PipeWire's ALSA plugin reports 0) |
+| `follow` | `"prodj"` with `[players]`, else none | `"prodj"`: take the tempo and beat from the Pro DJ Link players. The clock runs at the tempo of the player it hears beating (its BPM at its pitch), lands its beats on that player's beat in the bar, and stops when no player is playing. Players say who is tempo master only in the status they send each device, so the clock follows the player beating: the one it has while it keeps playing, else the next heard. `"none"`: run free (or on Ableton Link) even with `[players]` |
 
 Every plugin gets the clock each block as its CLAP transport: tempo, beat,
 bar and play state.

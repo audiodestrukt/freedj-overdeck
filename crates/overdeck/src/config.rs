@@ -271,11 +271,21 @@ impl Config {
     /// inputs given, inputs naming no deck dropped); and their audio from
     /// the network by player number (`net_input = "auto"`) unless
     /// `net_input` says otherwise.
+    /// Whether the clock follows the Pro DJ Link players' beats: `[clock]
+    /// follow = "prodj"`, or with `[players]` unless it says "none" (or the
+    /// clock is on Ableton Link).
+    pub fn follows_prodj(&self) -> bool {
+        match self.clock.follow.as_deref() {
+            Some(f) => f == "prodj",
+            None => self.players.is_some() && !self.clock.link,
+        }
+    }
+
     pub fn resolve_players(&mut self) -> Result<()> {
         let Some(p) = self.players.clone() else { return Ok(()) };
         if p.numbers.is_empty() { bail!("[players] numbers is empty"); }
         if let Some(n) = p.numbers.iter().find(|n| !(1..=6).contains(*n)) { bail!("[players] player {n}: Link players are 1 to 6"); }
-        if p.numbers.len() > 3 { bail!("[players] at most three: each FOLLOW deck takes a Link number of its own, and Link has six"); }
+        if let Some(n) = p.numbers.iter().enumerate().find_map(|(i, n)| p.numbers[..i].contains(n).then_some(n)) { bail!("[players] player {n} is listed twice"); }
         for &n in &p.numbers {
             if self.decks.iter().any(|d| d.follow == Some(n)) { bail!("[players] player {n} already has a [[deck]] following it"); }
             self.decks.push(DeckCfg {
@@ -316,6 +326,9 @@ impl Config {
         let mut c: Config = toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
         c.resolve_players()?;
         c.resolve_net_auto()?;
+        if let Some(f) = c.clock.follow.as_deref().filter(|f| !matches!(*f, "prodj" | "none")) {
+            bail!("[clock] follow = {f:?}: \"prodj\" (the Pro DJ Link players' beats) or \"none\"");
+        }
         if c.decks.is_empty() { bail!("{}: no [[deck]]", path.display()); }
         if let Some(m) = &c.mixer {
             if m.inputs.iter().any(|&d| d >= c.decks.len()) { bail!("[mixer] inputs name a deck that isn't there"); }
@@ -420,10 +433,20 @@ mod tests {
         let mut one: Config = toml::from_str("[players]\nnumbers = [2]\nplugin = \"x\"\n[mixer]\nplugin = \"m\"").unwrap();
         one.resolve_players().unwrap();
         assert_eq!(one.mixer.unwrap().inputs, [0]);
-        for bad in ["numbers = [7]", "numbers = [1, 2, 3, 4]", "numbers = []"] {
+        for bad in ["numbers = [7]", "numbers = [1, 2, 1]", "numbers = []"] {
             let mut c: Config = toml::from_str(&format!("[players]\n{bad}\nplugin = \"x\"")).unwrap();
             assert!(c.resolve_players().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_clock_follows_the_players_beats_with_players_unless_told_not_to() {
+        let parse = |t: &str| toml::from_str::<Config>(t).unwrap();
+        assert!(parse("[players]\nplugin = \"x\"").follows_prodj(), "on with [players]");
+        assert!(!parse("[players]\nplugin = \"x\"\n[clock]\nfollow = \"none\"").follows_prodj());
+        assert!(!parse("[players]\nplugin = \"x\"\n[clock]\nlink = true").follows_prodj(), "Ableton Link's tempo instead");
+        assert!(!parse("[[deck]]\nplugin = \"x\"").follows_prodj(), "off without");
+        assert!(parse("[[deck]]\nplugin = \"x\"\n[clock]\nfollow = \"prodj\"").follows_prodj());
     }
 
     /// "auto": a port by player number, inputs in deck order; decks that
