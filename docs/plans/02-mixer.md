@@ -142,6 +142,23 @@ In order of how fast a DJ would notice it's gone.
 - **Record:** `run --record set.wav`, written from the engine's master
   bus by a writer thread (no disk I/O on the audio thread).
 
+### Later: deck previews onto the cue bus (TODO)
+
+A deck's **Touch Cue / Touch Preview** (CDJ-3000 manual p.72, p.60) plays a
+second voice into the headphones while its main output carries on. Plan in
+freedj `docs/design/link-cue.md`.
+
+- **From a freedj deck over Overlink:** take the deck's preview stream
+  (freedj `docs/design/overlink.md` §12) straight onto the cue bus,
+  whatever that channel's CUE key says, and drop it there when it stops.
+- **From a real CDJ-3000 (LINK CUE):** Overdeck acting as the LINK CUE
+  mixer, so Touch Cue on a real player lands on our phones. Waits on a
+  capture of a CDJ-3000 with a DJM-V10 / A9.
+- **Return audio:** the cue mix back to a deck with its own phones out,
+  over Overlink the other way (freedj `overlink.md` §10, §12).
+- **Test:** a deck previews a tone at a touched point while its main voice
+  plays another; the tone is on Phones only, Master is unchanged.
+
 ## Open questions
 
 - **Is the mixer a plugin forever?**
