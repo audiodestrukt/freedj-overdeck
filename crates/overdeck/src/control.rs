@@ -87,6 +87,11 @@ pub struct MidiMap {
     /// Pitch: ± this many percent across the CC or the bend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<f32>,
+    /// A relative CC on a parameter: each step moves it `scale` / 127 of its
+    /// range (default 1).  An encoder that sends one step a click (a
+    /// Traktor S2's GAIN) needs about 4 to cross the range in ~30 clicks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
 }
 
 fn is_false(b: &bool) -> bool { !*b }
@@ -208,7 +213,7 @@ impl Binding {
                 let to = match *m {
                     Midi::Cc { value, .. } if self.map.relative => {
                         let base = self.sent.or(current).unwrap_or(p.min);
-                        (base + f64::from(rel(value)) / 127.0 * span).clamp(p.min, p.max)
+                        (base + f64::from(rel(value)) * self.map.scale.unwrap_or(1.0) / 127.0 * span).clamp(p.min, p.max)
                     }
                     Midi::Cc { value, .. } => p.min + f64::from(value) / 127.0 * span,
                     Midi::Bend { value, .. } => p.min + f64::from(value) / 16383.0 * span,
@@ -263,7 +268,7 @@ fn rel(v: u8) -> i32 { match v { 0 | 64 => 0, 1..=63 => i32::from(v), _ => i32::
 /// A learned mapping for a message: a CC or a note, on its channel.
 pub fn learn(m: &Midi, target: &str, param: &str) -> Option<MidiMap> {
     let (cc, note) = match *m { Midi::Cc { cc, .. } => (Some(cc), None), Midi::NoteOn { note, .. } => (None, Some(note)), _ => return None };
-    Some(MidiMap { channel: Some(m.channel()), cc, note, pitchbend: false, target: Some(target.into()), param: Some(param.into()), deck: None, control: None, relative: false, range: None })
+    Some(MidiMap { channel: Some(m.channel()), cc, note, pitchbend: false, target: Some(target.into()), param: Some(param.into()), deck: None, control: None, relative: false, range: None, scale: None })
 }
 
 // ── OSC ─────────────────────────────────────────────────────────────────
@@ -304,8 +309,29 @@ pub fn osc_name(name: &str) -> String { name.replace(' ', "_") }
 mod tests {
     use super::*;
 
+    /// A one-step-a-click encoder with `scale = 4` crosses a ±12 dB trim in
+    /// 32 clicks (0.75 dB each), each way, and stops at the ends.
+    #[test]
+    fn a_relative_encoder_steps_by_its_scale() {
+        let p = ParamRef { ring: 0, id: 1, min: -12.0, max: 12.0 };
+        let mut b = Binding::new(MidiMap { channel: Some(1), cc: Some(4), note: None, pitchbend: false, target: Some("mixer".into()), param: Some("A Trim".into()),
+            deck: None, control: None, relative: true, range: None, scale: Some(4.0) }, Act::Param(p));
+        let mut cur = 0.0;
+        let mut step = |b: &mut Binding, v: u8, cur: &mut f64| {
+            let mut out = Vec::new();
+            b.apply(&Midi::Cc { ch: 1, cc: 4, value: v }, Some(*cur), &mut out);
+            if let Some(Out::Param { value, .. }) = out.first() { *cur = *value; }
+        };
+        step(&mut b, 1, &mut cur);
+        assert!((cur - 24.0 * 4.0 / 127.0).abs() < 1e-9, "{cur}");
+        for _ in 0..40 { step(&mut b, 1, &mut cur); }
+        assert_eq!(cur, 12.0, "stops at the top");
+        for _ in 0..33 { step(&mut b, 127, &mut cur); }
+        assert!(cur < -11.0, "{cur}");
+    }
+
     fn fader() -> Binding {
-        Binding::new(MidiMap { channel: Some(1), cc: Some(7), note: None, pitchbend: false, target: Some("mixer".into()), param: Some("A Fader".into()), deck: None, control: None, relative: false, range: None },
+        Binding::new(MidiMap { channel: Some(1), cc: Some(7), note: None, pitchbend: false, target: Some("mixer".into()), param: Some("A Fader".into()), deck: None, control: None, relative: false, range: None, scale: None },
             Act::Param(ParamRef { ring: 4, id: 99, min: 0.0, max: 1.0 }))
     }
     fn cc(value: u8) -> Midi { Midi::Cc { ch: 1, cc: 7, value } }
@@ -360,7 +386,7 @@ mod tests {
 
     #[test]
     fn deck_keys_jog_and_pitch() {
-        let mk = |note, cc, control: &str, relative| MidiMap { channel: None, cc, note, pitchbend: control == "pitch", target: None, param: None, deck: Some(1), control: Some(control.into()), relative, range: Some(8.0) };
+        let mk = |note, cc, control: &str, relative| MidiMap { channel: None, cc, note, pitchbend: control == "pitch", target: None, param: None, deck: Some(1), control: Some(control.into()), relative, range: Some(8.0), scale: None };
         let mut out = Vec::new();
         Binding::new(mk(Some(11), None, "play", false), Act::Deck(1, DeckCtl::Play)).apply(&Midi::NoteOn { ch: 1, note: 11, velocity: 100 }, None, &mut out);
         let mut cue = Binding::new(mk(Some(12), None, "cue", false), Act::Deck(1, DeckCtl::Cue));
