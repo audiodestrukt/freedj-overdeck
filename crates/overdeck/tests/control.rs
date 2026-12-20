@@ -84,6 +84,29 @@ fn a_midi_cc_takes_over_a_fader_and_pulls_it_down() {
     assert!(after < 0.001, "MIDI CC 7 took channel A's fader down");
 }
 
+/// A DJ2Go on another machine, through freedj's opendeck-hub: its channel A
+/// volume (CC 8, the DJ2Go's own number) arrives as hub datagrams ("ODMI" +
+/// raw MIDI) on a `[[midi]] udp` block, takes over the fader and pulls it
+/// down.  A keepalive (an empty datagram) on the way changes nothing.
+#[test]
+fn a_dj2go_through_opendeck_hub_pulls_a_fader_down() {
+    let port = free_udp_port();
+    let extra = format!("[[midi]]\nudp = \"127.0.0.1:{port}\"\nmap = [{{ cc = 8, channel = 1, target = \"mixer\", param = \"A Fader\" }}]\n");
+    let Some((mut c, tmp)) = render("hub", &extra, 6) else { return };
+    std::thread::sleep(Duration::from_secs(3));
+    let hub = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    hub.send_to(b"ODMI", ("127.0.0.1", port)).unwrap();
+    for v in [127u8, 110, 90, 70, 50, 30, 10, 0] {
+        hub.send_to(&[b'O', b'D', b'M', b'I', 0xB0, 8, v], ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(c.wait().unwrap().success(), "overdeck render failed");
+    let (before, after) = (peak(&tmp.join("out/mix.wav"), 1), peak(&tmp.join("out/mix.wav"), 5));
+    eprintln!("mix peak: 1 s {before:.3}, 5 s (after the hub's fader sweep) {after:.4}");
+    assert!(before > 0.05, "the click is in the mix");
+    assert!(after < 0.001, "the DJ2Go's channel A volume, through the hub, took the fader down");
+}
+
 /// MIDI learn, end to end, with this test as the screen: the host's panel
 /// socket asked to learn "A Fader", a virtual MIDI knob moved, the host
 /// says what it learned, and that knob then pulls the fader down.

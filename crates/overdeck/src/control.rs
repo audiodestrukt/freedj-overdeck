@@ -51,6 +51,10 @@ use serde::Deserialize;
 pub struct MidiCfg {
     /// Part of the port's name, any case; every input port if None.
     pub port: Option<String>,
+    /// Instead of a port: a controller on another machine, through
+    /// freedj's `opendeck-hub` (`":7000"`, `"0.0.0.0:7000"`).  Its datagrams
+    /// are `"ODMI"` + raw MIDI; an empty one is the hub's keepalive.
+    pub udp: Option<String>,
     #[serde(default)]
     pub map: Vec<MidiMap>,
 }

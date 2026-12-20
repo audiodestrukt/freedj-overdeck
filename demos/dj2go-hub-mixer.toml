@@ -1,0 +1,48 @@
+# The mixer device of a three-box rig: two OpenDeck decks (handhelds, Pis)
+# and this mixer, all played from ONE Numark DJ2Go through freedj's
+# opendeck-hub.  The DJ2Go plugs into whichever machine runs the hub:
+#
+#   opendeck-hub --midi DJ2Go --to <deck A> --to <deck B> --to <this mixer>
+#
+# Decks (freedj), each with the DJ2Go through the hub and its audio to here:
+#   controllers.toml:  [[surface]] name = "dj2go-net"  like = "dj2go"
+#                      [surface.midi] udp = ":7000"
+#   deck A:  OPENDECK_OUT=aes67 OPENDECK_AES67_DEST=<this mixer>:5004 opendeck --deck A --player 1
+#   deck B:  OPENDECK_OUT=aes67 OPENDECK_AES67_DEST=<this mixer>:5006 opendeck --deck B --player 2
+#
+# Here the DJ2Go's mixer half moves the mixer: channel volumes, crossfader,
+# master, phones and the two PFL keys.  The decks' own keys (PLAY, CUE,
+# jog, pitch...) arrive here too and are ignored: no mapping uses them.
+#   overdeck run demos/dj2go-hub-mixer.toml
+sample_rate = 48000                       # OpenDeck's AES67 output runs at 48 kHz
+block   = 256
+net_input = ["0.0.0.0:5004", "0.0.0.0:5006"]   # deck A, deck B
+
+[[deck]]                # A: player 1's waveform over Pro DJ Link, its audio from 5004
+plugin = "OpenDeck.clap"
+follow = 1
+input  = [0, 1]
+
+[[deck]]                # B: player 2, from 5006
+plugin = "OpenDeck.clap"
+follow = 2
+input  = [2, 3]
+
+[mixer]
+plugin = "OverdeckMixer.clap"
+inputs = [0, 1]
+
+# The DJ2Go's mixer controls (docs/reference/dj2go-midi-map.md in freedj):
+# all on MIDI channel 1 (status 0xB0 / 0x90).  Faders take over softly: a
+# fader that doesn't match the mixer moves it once it passes the mixer's value.
+[[midi]]
+udp = ":7000"
+map = [
+  { cc = 8,    channel = 1, target = "mixer", param = "A Fader" },
+  { cc = 9,    channel = 1, target = "mixer", param = "B Fader" },
+  { cc = 10,   channel = 1, target = "mixer", param = "Crossfader" },
+  { cc = 23,   channel = 1, target = "mixer", param = "Master" },
+  { cc = 11,   channel = 1, target = "mixer", param = "Phones" },
+  { note = 101, channel = 1, target = "mixer", param = "A Cue" },   # PFL A toggles
+  { note = 102, channel = 1, target = "mixer", param = "B Cue" },   # PFL B
+]

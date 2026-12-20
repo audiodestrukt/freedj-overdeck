@@ -51,6 +51,51 @@ fn load_learned() -> Vec<MidiMap> {
     std::fs::read_to_string(&p).ok().and_then(|s| toml::from_str::<Learned>(&s).map_err(|e| log::warn!("midi: {}: {e}", p.display())).ok()).map(|l| l.map).unwrap_or_default()
 }
 
+/// `":7000"` / `"7000"` / `"host:port"` → an address to bind.
+fn udp_addr(spec: &str) -> std::io::Result<SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let s = spec.trim();
+    let full = if let Some(p) = s.strip_prefix(':') { format!("0.0.0.0:{p}") } else if s.parse::<u16>().is_ok() { format!("0.0.0.0:{s}") } else { s.to_string() };
+    full.to_socket_addrs()?.next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, spec.to_string()))
+}
+
+/// The complete MIDI messages in a hub datagram's payload.
+fn hub_messages(b: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let len = match b[i] {
+            0x80..=0xBF | 0xE0..=0xEF | 0xF2 => 3,
+            0xC0..=0xDF | 0xF1 | 0xF3 => 2,
+            0xF0 => match b[i..].iter().position(|&x| x == 0xF7) { Some(p) => p + 1, None => break },
+            0xF4..=0xFF => 1,
+            _ => { i += 1; continue; }
+        };
+        if i + len > b.len() { break; }
+        out.push(&b[i..i + len]);
+        i += len;
+    }
+    out
+}
+
+/// Listen for opendeck-hub on `spec`; its messages arrive as port `k`.
+/// Returns the port's name ("udp 0.0.0.0:7000").
+fn hub_listen(spec: &str, k: usize, tx: std::sync::mpsc::Sender<(usize, Vec<u8>)>) -> std::io::Result<String> {
+    let sock = UdpSocket::bind(udp_addr(spec)?)?;
+    let name = format!("udp {}", sock.local_addr()?);
+    std::thread::Builder::new().name("midi-udp".into()).spawn(move || {
+        let mut buf = [0u8; 1500];
+        let mut hub = None;
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+            let Some(midi) = buf[..n].strip_prefix(b"ODMI".as_slice()) else { continue };
+            if hub != Some(from) { log::info!("midi: opendeck-hub at {from}"); hub = Some(from); }
+            for m in hub_messages(midi) { if tx.send((k, m.to_vec())).is_err() { return; } }
+        }
+    })?;
+    Ok(name)
+}
+
 /// Bind a mapping to what it moves.
 fn bind(h: &Host, m: &MidiMap) -> Option<(Act, Option<Target>)> {
     if let (Some(t), Some(name)) = (&m.target, &m.param) {
@@ -102,6 +147,18 @@ impl Remote {
             },
             Err(e) => log::info!("midi: none ({e})"),
         }
+        // [[midi]] blocks with `udp`: the controller is on the machine
+        // running opendeck-hub.  Each is a port of its own, and the block
+        // hears only it.
+        let mut filters: Vec<Option<String>> = cfg.midi.iter().map(|b| b.port.as_ref().map(|p| p.to_lowercase())).collect();
+        for (g, block) in cfg.midi.iter().enumerate() {
+            let Some(spec) = &block.udp else { continue };
+            let k = ports.len();
+            match hub_listen(spec, k, tx.clone()) {
+                Ok(name) => { log::info!("midi: listening for opendeck-hub on {name}"); filters[g] = Some(name.to_lowercase()); ports.push(name); }
+                Err(e) => log::warn!("midi: can't listen on udp {spec}: {e}"),
+            }
+        }
         if !bindings.is_empty() { log::info!("midi: {} mapping(s)", bindings.len()); }
         let osc = cfg.osc.as_ref().and_then(|o| {
             match UdpSocket::bind(("0.0.0.0", o.listen)).and_then(|s| s.set_nonblocking(true).map(|_| s)) {
@@ -114,7 +171,7 @@ impl Remote {
             a.to_socket_addrs().ok().and_then(|mut i| i.next()).or_else(|| { log::warn!("osc: can't send to {a}"); None })
         });
         Remote {
-            bindings, filters: cfg.midi.iter().map(|b| b.port.as_ref().map(|p| p.to_lowercase())).collect(),
+            bindings, filters,
             ports, rx, _conns: conns, osc, osc_to, osc_sent: HashMap::new(), osc_last: Instant::now(), learning: None, learned: Vec::new(),
         }
     }
@@ -227,5 +284,41 @@ impl Remote {
             packets.extend(msg("/overdeck/clock".into(), vec![rosc::OscType::Float(c.bpm() as f32), rosc::OscType::Float(c.beat() as f32), rosc::OscType::Bool(c.playing())]));
         }
         for p in packets { let _ = s.send_to(&p, to); }
+    }
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use super::*;
+
+    #[test]
+    fn hub_datagrams_arrive_as_midi_messages() {
+        let (tx, rx) = channel();
+        let name = hub_listen("127.0.0.1:0", 3, tx).unwrap();
+        let addr: SocketAddr = name.strip_prefix("udp ").unwrap().parse().unwrap();
+        let hub = UdpSocket::bind("127.0.0.1:0").unwrap();
+        hub.send_to(b"ODMI", addr).unwrap();                                    // keepalive: nothing
+        hub.send_to(b"junk\xB0\x0A\x40", addr).unwrap();                        // not ours: nothing
+        hub.send_to(b"ODMI\xB0\x0A\x40\x90\x65\x7F", addr).unwrap();            // crossfader, then PFL A
+        let got: Vec<_> = (0..2).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
+        assert_eq!(got, vec![(3, vec![0xB0, 0x0A, 0x40]), (3, vec![0x90, 0x65, 0x7F])]);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(hub_messages(&[0xB0, 1, 2, 0x42, 0xC0, 5, 0x90, 1]), vec![&[0xB0, 1, 2][..], &[0xC0, 5]]);
+    }
+
+    /// The DJ2Go mixer rig's demo parses, listens for the hub and maps the
+    /// DJ2Go's mixer half by its real numbers.
+    #[test]
+    fn the_dj2go_hub_mixer_demo_reads() {
+        let c: Config = toml::from_str(include_str!("../../../demos/dj2go-hub-mixer.toml")).unwrap();
+        assert_eq!(c.midi.len(), 1);
+        assert_eq!(c.midi[0].udp.as_deref(), Some(":7000"));
+        assert!(c.midi[0].port.is_none());
+        let by = |p: &str| c.midi[0].map.iter().find(|m| m.param.as_deref() == Some(p)).cloned().unwrap();
+        assert_eq!(by("Crossfader").cc, Some(0x0A));
+        assert_eq!(by("A Fader").cc, Some(0x08));
+        assert_eq!(by("B Fader").cc, Some(0x09));
+        assert_eq!(by("A Cue").note, Some(0x65));
+        assert_eq!(udp_addr(":7000").unwrap(), "0.0.0.0:7000".parse().unwrap());
     }
 }

@@ -35,6 +35,25 @@ map = [
 
 You can have several `[[midi]]` blocks, one for each controller.
 
+### A controller on another machine (opendeck-hub)
+
+One DJ2Go can play two deck boxes and this mixer at once. Plug it into one
+machine and run freedj's `opendeck-hub` there; it sends every message to
+each box over UDP. Here, a block with `udp` instead of `port` hears it:
+
+```toml
+[[midi]]
+udp = ":7000"       # where the hub sends: opendeck-hub ... --to <this machine>
+map = [
+  { cc = 10, channel = 1, target = "mixer", param = "Crossfader" },
+]
+```
+
+The block hears only the hub, never a local port. Mappings work exactly as
+for a plugged-in controller, soft takeover included. The datagrams are
+`"ODMI"` and then raw MIDI; an empty one is the hub's keepalive. The whole
+three-box rig, with the DJ2Go's real mixer numbers: `demos/dj2go-hub-mixer.toml`.
+
 Each mapping listens for one thing:
 - `cc = N`;
 - `note = N`;

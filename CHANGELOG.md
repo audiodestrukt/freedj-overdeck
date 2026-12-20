@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **A controller on another machine** (`[[midi]] udp = ":7000"`): a `[[midi]]` block listens for freedj's `opendeck-hub` instead of a port, so one DJ2Go plays two deck boxes and this mixer at once. `demos/dj2go-hub-mixer.toml` maps the DJ2Go's mixer half (channel volumes, crossfader, master, phones, PFL) by its real numbers. Tested: hub datagrams with the DJ2Go's channel A volume take over the fader and pull it down in a render.
 - **The clock follows the players** (`[clock] follow = "prodj"`, on with `[players]`): the tempo and beat of the player beating, stopped when none plays, so the handheld's header and every tempo-synced plugin go with the players instead of a free-running 120.
 - **Players that come and go** (`[players]`): a FOLLOW deck for each
   player number listed, shown on the screen only while that player is on
