@@ -23,6 +23,12 @@
 //!       A deck whose count has moved in the last half second (or never
 //!       has: a screen that doesn't count) draws; one that isn't shown can
 //!       stop drawing and save the work.
+//!   36  a FOLLOW deck's player, as the deck hears it (the deck writes):
+//!       bit 0 on the network, bit 1 playing; 0 = says nothing.
+//!   40  bumped each time the deck writes 36: a count that has stopped
+//!       moving is a deck that has stopped saying (the host then judges
+//!       by itself).  The deck hears its player's status, sent straight
+//!       to it; the host only hears broadcasts, which Wi-Fi loses.
 //!   64  touches: RING × {kind, x (f32), y (f32), 0}
 //! 1088  pixels: width × height × RGBA, rows packed
 //! ```
@@ -65,9 +71,22 @@ pub struct Screen {
     pub path: PathBuf,
     width: u32,
     height: u32,
+    /// The host's view of the deck's followed count: the last value seen, and when it moved.
+    followed_seen: u32,
+    followed_moved: Instant,
     /// The deck's view of the watch count: the last value seen, and when it moved.
     watch_seen: u32,
     watch_moved: Instant,
+}
+
+/// How long a deck's word on its player holds after it last wrote it.
+const FOLLOWED_HOLD: Duration = Duration::from_millis(1500);
+
+/// A FOLLOW deck's player, as the deck hears it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Followed {
+    pub present: bool,
+    pub playing: bool,
 }
 
 /// How long a deck counts as shown after its screen last bumped the watch count.
@@ -92,7 +111,7 @@ impl Screen {
         map[4..8].copy_from_slice(&VERSION.to_le_bytes());
         map[8..12].copy_from_slice(&width.to_le_bytes());
         map[12..16].copy_from_slice(&height.to_le_bytes());
-        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now() })
+        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now(), followed_seen: 0, followed_moved: Instant::now() })
     }
 
     /// The deck or the screen: attach to a screen the host made.
@@ -104,7 +123,7 @@ impl Screen {
         if word(4) != VERSION { return Err(err(format!("{}: screen version {}, want {VERSION}", path.display(), word(4)))); }
         let (width, height) = (word(8), word(12));
         if map.len() < PIXELS + width as usize * height as usize * 4 { return Err(err(format!("{}: short", path.display()))); }
-        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now() })
+        Ok(Screen { map, path: path.to_owned(), width, height, watch_seen: 0, watch_moved: Instant::now(), followed_seen: 0, followed_moved: Instant::now() })
     }
 
     /// A deck's screen path from the `OVERDECK_DISPLAY` template and its number.
@@ -147,6 +166,23 @@ impl Screen {
         if n == 0 { return true; }
         if n != self.watch_seen { self.watch_seen = n; self.watch_moved = Instant::now(); }
         self.watch_moved.elapsed() < WATCH_HOLD
+    }
+
+    /// The deck: say how its FOLLOW player is (call every few hundred ms).
+    pub fn set_followed(&self, f: Followed) {
+        self.atomic(36).store(u32::from(f.present) | u32::from(f.playing) << 1, Ordering::Relaxed);
+        self.atomic(40).fetch_add(1, Ordering::Release);
+    }
+
+    /// The host: the deck's FOLLOW player, while the deck keeps saying
+    /// (None from a deck that never has, or stopped 1.5 s ago).
+    pub fn followed(&mut self) -> Option<Followed> {
+        let n = self.atomic(40).load(Ordering::Acquire);
+        if n == 0 { return None; }
+        if n != self.followed_seen { self.followed_seen = n; self.followed_moved = Instant::now(); }
+        if self.followed_moved.elapsed() >= FOLLOWED_HOLD { return None; }
+        let w = self.atomic(36).load(Ordering::Relaxed);
+        Some(Followed { present: w & 1 != 0, playing: w & 2 != 0 })
     }
 
     /// The screen: copy the latest whole frame into `out` (RGBA, packed).
@@ -237,6 +273,21 @@ mod tests {
         for _ in 0..RING { assert!(screen.push_touch(Touch::Move(0.1, 0.1))); }
         assert!(!screen.push_touch(Touch::Move(0.9, 0.9)));
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn the_host_hears_a_follow_decks_player_while_the_deck_keeps_saying() {
+        let p = tmp("followed");
+        let mut host = Screen::create(&p, 4, 4).unwrap();
+        let deck = Screen::open(&p).unwrap();
+        assert_eq!(host.followed(), None, "a deck that never said");
+        deck.set_followed(Followed { present: true, playing: true });
+        assert_eq!(host.followed(), Some(Followed { present: true, playing: true }));
+        deck.set_followed(Followed { present: true, playing: false });
+        assert_eq!(host.followed(), Some(Followed { present: true, playing: false }));
+        host.followed_moved = Instant::now() - FOLLOWED_HOLD;
+        assert_eq!(host.followed(), None, "stopped saying: the host judges by itself");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
