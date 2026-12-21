@@ -48,21 +48,23 @@ pub(crate) fn shared_socket(port: u16) -> std::io::Result<UdpSocket> {
     #[cfg(unix)]
     unsafe {
         use std::os::fd::FromRawFd;
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        // SOCK_CLOEXEC isn't on macOS: close-on-exec set after, everywhere.
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
         if fd < 0 { return Err(std::io::Error::last_os_error()); }
         let sock = UdpSocket::from_raw_fd(fd);
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         let one: libc::c_int = 1;
         for opt in [libc::SO_REUSEADDR, libc::SO_REUSEPORT, libc::SO_BROADCAST] {
             if libc::setsockopt(fd, libc::SOL_SOCKET, opt, &one as *const _ as *const libc::c_void, std::mem::size_of::<libc::c_int>() as u32) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        let addr = libc::sockaddr_in {
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: port.to_be(),
-            sin_addr: libc::in_addr { s_addr: 0 },
-            sin_zero: [0; 8],
-        };
+        // Zeroed, then filled: the BSDs (macOS) have a sin_len field Linux hasn't.
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        { addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8; }
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
         if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as u32) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -142,6 +144,8 @@ mod tests {
         assert!(Presence { seen: Arc::default(), listening: false }.present(5), "not listening: everyone counts");
     }
 
+    // Windows has no SO_REUSEPORT: there the listener gives way (every player counts).
+    #[cfg(unix)]
     #[test]
     fn the_listener_shares_the_port_with_a_deck_that_has_it() {
         // A deck's socket on the port first (as freedj binds it: reuse set), then ours.
