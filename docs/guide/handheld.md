@@ -122,11 +122,19 @@ prints the report.
 | ◄ ► | the deck to show | the channel |
 | L1 / R1 | the control | the control |
 | ▲ ▼, left stick | move the control | move the control |
+| either stick ◄ ► | the crossfader | the crossfader |
 | A | PLAY / pause | PLAY / pause the channel's deck |
 | B (held) | CUE | CUE |
 | X | the control back to its default | the same |
 | Y | to the mixer view | to the deck view |
 | START + SELECT | quit (Overdeck stops) | the same |
+
+A stick moves the crossfader rather than placing it. The further you tilt
+the stick, the faster the crossfader moves: tilt it a little to blend, or
+push it all the way over to cross in about a third of a second. Let go and
+the crossfader stays where it is. The mixer view draws the crossfader
+across its bottom, and the deck view draws a small one under the deck's
+screen.
 
 The deck view shows the picked deck's own screen across the top. Under it
 are its state, time, the tempo, its channel meter, and the control under
@@ -184,6 +192,20 @@ seconds after its last. With no player on the network, the screen says
 so. Start each player's stream as above (a player forgets it when it
 restarts).
 
+With `net_input = "auto"` Overdeck also asks each FOLLOW deck's player for
+its stream: every 2 s it sends the player a small unicast request on UDP
+5002 ("send to me, on your port, for the next 6 s"; the format is in
+`crates/overdeck/src/stream_req.rs`), and says stop when it quits. A player
+that understands it needs no `aes67 <ip>`. It sends to one mixer: the one
+started last takes the stream, and when it quits the stream goes back to
+one still asking. A player that doesn't understand it ignores it.
+
+Over Wi-Fi, the players' broadcasts (keep-alives, beats) are lost for
+seconds at a time. A FOLLOW deck hears its player's status, sent straight
+to it, and tells Overdeck through the display contract whether the player
+is there and playing; Overdeck goes by that, and by the broadcasts only
+when the deck isn't saying.
+
 The decks share one Link player number: the first claims it (to be sent
 the players' status and to ask their databases) and the others use it, so
 the handheld takes one slot of the four a network with an XDJ-1000MK2
@@ -202,6 +224,27 @@ Two decks each drawing their screen in software is about twice the CPU
 of one. Only the one on screen draws now, but a deck that is loading a
 track still works hard (about half a core while it fetches and decodes). If the audio report shows gaps, set `display = false`: the
 handheld then shows the mixer view only.
+
+## TrimUI (Brick, Smart Pro)
+
+The same aarch64 build runs on a TrimUI on its stock firmware (Allwinner
+A133P, 1024×768: the handheld's 640×480 screen scaled up, both 4:3), as
+the mixer for the players over Wi-Fi (`tools/trimui/handheld.toml`:
+`demos/handheld-players.toml` with 120 ms of network queue).
+
+```sh
+tools/pi/build.sh <freedj-3000>
+tools/trimui/package.sh [--dial <this computer's IP>]   # needs patchelf
+```
+
+Unzip `target/trimui/overdeck-trimui.zip` onto the card's root (it holds
+`Roms/`), merging. It appears under Ports as Overdeck. The build wants
+glibc 2.36, newer than TrimUI's, so the package brings its own: the
+binaries' interpreter is `/tmp/overdeck-ld.so`, which the launcher copies
+there, and TrimUI's own SDL (it has the display driver) and ALSA are used.
+The launcher turns Wi-Fi power save off and holds off sleep while it runs.
+`--dial` adds freedj's development shell (it calls that computer on port
+4448). The log is `Roms/ports/overdeck/log.txt`.
 
 ## Limits
 

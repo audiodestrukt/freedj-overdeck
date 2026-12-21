@@ -12,7 +12,7 @@ block   = 256
 sample_rate = 44100     # the XDJ's DAC rate, which its stream carries
 
 [players]               # a FOLLOW deck for each, shown while it's on Link
-numbers = [1, 2]        # at most three: each deck takes a Link number too
+numbers = [1, 2]        # they share one Link number
 plugin  = "OpenDeck.clap"
 
 [mixer]

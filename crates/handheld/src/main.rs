@@ -10,6 +10,7 @@
 //!   L1 / R1        pick the control: Fader, High, Mid, Low, Filter, Trim
 //!                  (on MASTER: Master, Crossfader, Phones, Cue Mix)
 //!   ▲ ▼ / stick    move it
+//!   stick ◄ ►      the crossfader (either stick; the tilt sets how fast)
 //!   A              PLAY / pause the channel's deck
 //!   B (held)       CUE
 //!   X              back to its default
@@ -168,6 +169,29 @@ fn meter(c: &mut Canvas<Window>, r: Rect, p: f32) {
 }
 
 /// A vertical bar for a parameter's value.
+/// The crossfader across `r`: A at the left, B at the right, its knob where it sits.
+fn xfader(c: &mut Canvas<Window>, r: Rect, share: f64, moving: bool) {
+    let track = Rect::new(r.x() + 20, r.y() + r.height() as i32 / 2 - 2, r.width().saturating_sub(40), 4);
+    fill(c, LINE, track);
+    fill(c, LINE, Rect::new(track.x() + track.width() as i32 / 2 - 1, r.y() + 2, 2, r.height().saturating_sub(4)));
+    text(c, r.x() + 4, r.y() + r.height() as i32 / 2 - 4, 1, DIM, "A", 1);
+    text(c, r.right() - 12, r.y() + r.height() as i32 / 2 - 4, 1, DIM, "B", 1);
+    let kx = track.x() + (share.clamp(0.0, 1.0) * track.width() as f64) as i32;
+    fill(c, if moving { AMBER } else { TEXT }, Rect::new(kx - 6, r.y(), 12, r.height()));
+}
+
+/// How fast a stick tilted `x` (-1..1) moves the crossfader, in its whole
+/// range per second: nothing in the middle (a stick at rest isn't quite
+/// 0), slowly a little way out for a blend, a third of a second across at
+/// full tilt for a cut.  A stick springs back to the middle, so it moves
+/// the crossfader rather than placing it: let go and it stays.
+fn xfade_rate(x: f64) -> f64 {
+    const DEAD: f64 = 0.2;
+    if x.abs() <= DEAD { return 0.0; }
+    let t = ((x.abs() - DEAD) / (1.0 - DEAD)).min(1.0);
+    x.signum() * t * t * 3.0
+}
+
 fn vbar(c: &mut Canvas<Window>, r: Rect, share: f64, col: Color, selected: bool) {
     fill(c, PANEL, r);
     let h = (share.clamp(0.0, 1.0) * r.height() as f64) as u32;
@@ -333,6 +357,7 @@ fn main() {
     let mut ui = Ui { sel: Sel::Deck(0), row: 0, quit: false, deck_view: screens.is_some() };
     let (mut held_y, mut next_repeat) = (0i32, Instant::now());
     let (mut start, mut select) = (false, false);
+    let (mut last_frame, mut fading) = (Instant::now(), Instant::now() - Duration::from_secs(1));
 
     while !ui.quit {
         let mut s = state.lock().unwrap();
@@ -427,15 +452,23 @@ fn main() {
             let y = -(p.axis(Axis::LeftY) as f64) / 32768.0;
             if y.abs() > 0.25 { nudge(&mut s, &mut out, &target, Some(y * 0.015)); }
         }
+        // Either stick, left / right: the crossfader.
+        let dt = last_frame.elapsed().as_secs_f64().min(0.1);
+        last_frame = Instant::now();
+        let x = open.values().flat_map(|p| [p.axis(Axis::LeftX), p.axis(Axis::RightX)])
+            .map(|v| v as f64 / 32768.0).fold(0.0f64, |a, v| if v.abs() > a.abs() { v } else { a });
+        let rate = xfade_rate(x);
+        if rate != 0.0 { nudge(&mut s, &mut out, "Crossfader", Some(rate * dt)); fading = Instant::now(); }
+        let moving = fading.elapsed() < Duration::from_millis(400);
 
         // The deck's own screen: the picked deck's (the first on screen's on MASTER).
         let shown = ui.deck().or_else(|| vis.first().copied());
         if ui.deck_view { if let (Some(d), Some(i)) = (screens.as_mut(), shown) { d.watch(i); } }
         let drawn = ui.deck_view && shown.is_some_and(|i| screens.as_mut().is_some_and(|d| d.update(i, &mut deck_tex, &tc)));
         if ui.deck_view {
-            draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None });
+            draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None }, moving);
         } else {
-            draw(&mut c, &s, &ui, &vis);
+            draw(&mut c, &s, &ui, &vis, moving);
         }
         drop(s);
         c.present();
@@ -454,7 +487,12 @@ fn main() {
     }
 }
 
-fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize]) {
+/// The crossfader's position (0 = A, 1 = B), if the mixer has one.
+fn xfade_share(s: &State) -> Option<f64> {
+    s.params.iter().find(|p| p.name == "Crossfader").map(|p| (p.value - p.min) / (p.max - p.min).max(1e-9))
+}
+
+fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool) {
     c.set_draw_color(BG);
     c.clear();
 
@@ -510,7 +548,7 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize]) {
     let cols: Vec<Sel> = vis.iter().map(|&k| Sel::Deck(k)).chain([Sel::Master]).collect();
     for (slot, &which) in cols.iter().enumerate() {
         let x = 8 + slot as i32 * (sw + 8);
-        let r = Rect::new(x, top, sw as u32, 228);
+        let r = Rect::new(x, top, sw as u32, 204);
         fill(c, PANEL, r);
         let sel = ui.sel == which;
         frame(c, if sel { AMBER } else { LINE }, r);
@@ -526,31 +564,34 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize]) {
             let Some(p) = s.params.iter().find(|p| &p.name == name) else { continue };
             let share = (p.value - p.min) / (p.max - p.min).max(1e-9);
             let bx = x + 6 + j as i32 * (bw + 2);
-            let h = if j == 0 { 170 } else { 120 };
-            vbar(c, Rect::new(bx, top + 220 - 14 - h, bw as u32 - 2, h as u32), share, if j == 0 { TEXT } else { CYAN }, sel && ui.row == j);
+            let h = if j == 0 { 146 } else { 100 };
+            vbar(c, Rect::new(bx, top + 196 - 14 - h, bw as u32 - 2, h as u32), share, if j == 0 { TEXT } else { CYAN }, sel && ui.row == j);
             let short = LABELS.iter().find(|(l, _)| name.ends_with(l)).map_or("", |(_, s)| s);
             let fit = ((bw - 2) / 8).max(1) as usize;
-            text(c, bx, top + 212, 1, if sel && ui.row == j { AMBER } else { DIM }, short, fit);
+            text(c, bx, top + 188, 1, if sel && ui.row == j { AMBER } else { DIM }, short, fit);
         }
         // Meters at the strip's right edge.
         if let Sel::Deck(k) = which {
-            meter(c, Rect::new(x + sw - 16, top + 36, 10, 178), s.chans.get(k).copied().unwrap_or(0.0));
+            meter(c, Rect::new(x + sw - 16, top + 36, 10, 154), s.chans.get(k).copied().unwrap_or(0.0));
         } else {
-            meter(c, Rect::new(x + sw - 28, top + 36, 10, 178), s.master[0]);
-            meter(c, Rect::new(x + sw - 16, top + 36, 10, 178), s.master[1]);
+            meter(c, Rect::new(x + sw - 28, top + 36, 10, 154), s.master[0]);
+            meter(c, Rect::new(x + sw - 16, top + 36, 10, 154), s.master[1]);
         }
     }
+
+    // The crossfader, across the bottom: the sticks move it.
+    if let Some(share) = xfade_share(s) { xfader(c, Rect::new(8, 418, W - 16, 18), share, moving); }
 
     // Footer: the control under the cursor, and the keys.
     let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 444, 2, AMBER, &format!("{target}: {val}"), 38);
-    text(c, 8, 466, 1, DIM, "<> CHANNEL  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  X RESET  START+SELECT QUIT", 79);
+    text(c, 8, 466, 1, DIM, "<> CHAN  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  X RESET  START+SEL QUIT", 79);
 }
 
 /// The deck's own screen across the top (as it draws it, aspect kept), its
 /// channel's strip as one line under it, and the keys.
-fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize>, tex: Option<&sdl2::render::Texture>) {
+fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize>, tex: Option<&sdl2::render::Texture>, moving: bool) {
     c.set_draw_color(BG);
     c.clear();
     let area = Rect::new(0, 0, W, 400);
@@ -583,10 +624,11 @@ fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize
     text(c, 112, 410, 2, TEXT, &format!("{}:{:02}", t / 60, t % 60), 6);
     if let Some(k) = &s.clock { text(c, 232, 410, 2, TEXT, &format!("{:.1} BPM", k.bpm), 10); }
     meter(c, Rect::new(W as i32 - 20, 408, 10, 52), s.chans.get(deck).copied().unwrap_or(0.0));
+    if let Some(share) = xfade_share(s) { xfader(c, Rect::new(404, 408, 200, 18), share, moving); }
     let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 436, 2, AMBER, &format!("{target}: {val}"), 36);
-    text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CONTROL  ^v MOVE  A PLAY  B CUE  Y MIXER  START+SELECT QUIT", 79);
+    text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  Y MIXER  START+SEL QUIT", 79);
 }
 
 #[cfg(test)]
@@ -600,6 +642,15 @@ mod tests {
             s.decks.push(DeckView { present: p, ..Default::default() });
         }
         s
+    }
+
+    #[test]
+    fn a_stick_at_rest_leaves_the_crossfader_and_full_tilt_cuts_across_in_a_third_of_a_second() {
+        assert_eq!(xfade_rate(0.0), 0.0);
+        assert_eq!(xfade_rate(0.15), 0.0, "a stick at rest reads a little off the middle");
+        assert!(xfade_rate(0.4) > 0.0 && xfade_rate(0.4) < 0.3, "a little way out: a slow blend");
+        assert!((xfade_rate(1.0) - 3.0).abs() < 1e-9);
+        assert_eq!(xfade_rate(-1.0), -3.0, "left: towards A");
     }
 
     #[test]

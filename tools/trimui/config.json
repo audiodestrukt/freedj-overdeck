@@ -1,0 +1,7 @@
+{
+    "label": "Overdeck",
+    "icon": "icon.png",
+    "iconsel": "icon.png",
+    "launch": "launch.sh",
+    "description": "The mixer for Pro DJ Link players: their waveforms, tempo and audio over the network"
+}
