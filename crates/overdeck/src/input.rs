@@ -22,7 +22,7 @@ pub fn open_live(cfg: &Config, eng: &mut Engine) -> Result<Option<cpal::Stream>>
     if !cfg.net_input.is_empty() {
         let n = cfg.net_input.len();
         if need > 2 * n { log::warn!("net_input: {n} stream(s) carry {} channels; decks read up to {need}", 2 * n); }
-        let rx = cfg.net_input.iter().map(|a| crate::net_in::open(a, cfg.sample_rate, cfg.net_latency_ms)).collect::<Result<Vec<_>>>()?;
+        let rx = cfg.net_input.iter().map(|a| crate::net_in::open(a, cfg.net_rate.unwrap_or(cfg.sample_rate), cfg.sample_rate, cfg.net_latency_ms)).collect::<Result<Vec<_>>>()?;
         eng.set_input(Input::Net { rx, scratch: Vec::new() }, cfg.block as usize * 4);
         return Ok(None);
     }

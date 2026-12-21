@@ -33,6 +33,11 @@ pub struct Config {
     pub sample_rate: u32,
     #[serde(default = "default_block")]
     pub block: u32,
+    /// The sound card's buffer, in frames, when it should be bigger than a
+    /// block (the audio is still rendered a block at a time).  A TrimUI's
+    /// dmix wants several of its 2048-frame periods.  None: `block`.
+    #[serde(default)]
+    pub buffer: Option<u32>,
     /// Put the decks' windows side by side (freedj's OPENDECK_TILE).  On a
     /// Wayland desktop the decks go through XWayland for it, since Wayland
     /// doesn't let a client place its windows.  A stopgap until the decks
@@ -77,6 +82,10 @@ pub struct Config {
     /// its stream (`resolve_net_auto`).
     #[serde(default, deserialize_with = "one_or_many")]
     pub net_input: Vec<String>,
+    /// The rate the network input's senders send at, converted to
+    /// `sample_rate` (None: they send at it).
+    #[serde(default)]
+    pub net_rate: Option<u32>,
     /// How much of the network input to keep queued against its jitter, ms.
     #[serde(default = "net_latency")]
     pub net_latency_ms: f64,

@@ -14,12 +14,14 @@ inputs) 1 and 2.
 |---|---|---|
 | `sample_rate` | `48000` | Hz |
 | `block` | `256` | Frames per audio block. `run --block N` overrides it |
+| `buffer` | `block` | The sound card's buffer in frames, when it should be bigger than a block (the audio is still rendered a block at a time). A TrimUI's dmix needs `6144`: with the device's own size its ALSA chain fails |
 | `panel` | `false` | Open the screen (`overdeck-panel`, which has to sit beside the `overdeck` binary) |
 | `screen` | `"mixer"` | `"mixer"` for the mixer panel, `"aio"` for the 1024×600 all-in-one screen (`--aio` sets it), `"handheld"` for a handheld's 640×480 screen (`overdeck-handheld`; see [A handheld](handheld.md)) |
 | `display` | `false` | Decks draw into the screen instead of opening their own windows. `--aio` turns it on and `--windows` turns it off. On a handheld, it shows each deck's own screen |
 | `dock` | `false` | Put the decks' own windows side by side. A stopgap, for when `display` is off |
 | `render_input` | none | `render` only: a WAV that stands in for the device's input, so a test can feed a deck timecode |
 | `net_input` | none | the input from the network instead of a sound card: RTP L24 stereo streams (AES67's format) at `sample_rate`, one per address, on `"0.0.0.0:5004"` or a multicast group `"239.69.0.1:5004"`. An XDJ running freedj-xdj sends its DAC's 44.1 kHz, so set `sample_rate = 44100` for it (at the wrong rate the input starves and glitches). One address or a list: stream k is inputs 2k and 2k+1, so two players are `["0.0.0.0:5004", "0.0.0.0:5006"]` with `input = [0, 1]` and `input = [2, 3]`. Or `"auto"`: each FOLLOW deck with no `input` gets its player's stream, on port 5002 + 2 × the player number (player 1 on 5004, 2 on 5006), where freedj-xdj sends when given no port. Each stream hears only the first sender it gets. The sender's clock drift is followed. See `demos/xdj-network.toml`, `demos/handheld-xdj.toml` |
+| `net_rate` | `sample_rate` | the rate the network streams come at, when it isn't `sample_rate`: they are converted. A TrimUI's sound runs only at 48 kHz, so it has `sample_rate = 48000` and `net_rate = 44100` for freedj-xdj players |
 | `net_latency_ms` | 60 | how much of the network input is queued against its jitter |
 | `[players]` | none | players that come and go: a FOLLOW deck for each of `numbers` (default `[1, 2]`; the decks share one Link number, so the handheld takes one slot however many it follows) with `plugin`, after any `[[deck]]`s and on the mixer. A deck shows on the screen (its channel, its deck view) only while its player is on Pro DJ Link, heard by its keep-alives; plug a player in and its channel appears. Their audio comes from the network by player number (`net_input = "auto"`) unless `net_input` says otherwise. See `demos/handheld-players.toml` |
 

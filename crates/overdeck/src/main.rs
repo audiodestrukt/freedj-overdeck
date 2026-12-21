@@ -22,6 +22,7 @@ mod input;
 mod net_in;
 mod panel;
 mod presence;
+mod stream_req;
 mod levels;
 mod stats;
 
@@ -338,16 +339,22 @@ fn main_loop(h: &mut Host, autos: &mut [Auto], drivers: &mut [Box<dyn Driver>], 
         last_tick = Instant::now();
         for (i, v) in views.iter_mut().enumerate() {
             while let Ok(b) = bands[i].pop() { v.cols.push(b); }
+            // A FOLLOW deck's word on its player: it hears the player's
+            // status, sent straight to it, which Wi-Fi delivers; Overdeck
+            // itself hears only broadcasts (keep-alives, beats), which Wi-Fi
+            // loses for seconds at a time.  None from a deck that isn't saying.
+            let said = h.decks[i].cfg.follow.and_then(|_| h.screens.as_mut()?.made.get_mut(i)?.followed());
             if let (Some(p), Some(n)) = (&presence, h.decks[i].cfg.follow.filter(|_| h.decks[i].cfg.hotplug)) {
-                let now = p.present(n);
+                let now = p.present(n) || said.is_some_and(|f| f.present);
                 if now != v.present { log::info!("overdeck: player {n} {} (deck {i})", if now { "joined: its channel is on the screen" } else { "left: its channel is hidden" }); }
                 v.present = now;
             }
             let inst = &h.decks[i].inst;
-            // A FOLLOW deck plays nothing itself: its player is playing while
-            // it sends beats.  Any other deck: its Play.
-            v.playing = match (&h.beats, h.decks[i].cfg.follow) {
-                (Some(b), Some(n)) => b.playing(n),
+            // A FOLLOW deck plays nothing itself: its player is playing as
+            // the deck hears it, else while it sends beats.  Any other deck: its Play.
+            v.playing = match (said, &h.beats, h.decks[i].cfg.follow) {
+                (Some(f), _, Some(_)) => f.playing,
+                (None, Some(b), Some(n)) => b.playing(n),
                 _ => inst.param("Play").and_then(|p| inst.get_value(p.id)).is_some_and(|x| x > 0.5),
             };
             if let Some(p) = inst.param("Pitch") {
@@ -457,22 +464,29 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let mut autos = automation(cfg, &h)?;
     let (mut eng, mut tx, mut bands) = engine(cfg, &mut h);
     let _input = input::open_live(cfg, &mut eng)?;   // decks with `input`: kept until the output stops
+    // `net_input = "auto"`: ask each FOLLOW deck's player to send its audio
+    // here, on its port, for as long as this runs (stream_req.rs).
+    let wanted: Vec<(u8, u16)> = cfg.decks.iter().filter_map(|d| d.follow)
+        .map(|n| (n, config::player_port(n)))
+        .filter(|(_, port)| cfg.net_input.iter().any(|a| a.ends_with(&format!(":{port}")))).collect();
+    let _streams = stream_req::Requests::start(wanted);
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let mut sc = cpal::StreamConfig {
         channels: eng.channels() as u16,
         sample_rate: cpal::SampleRate(cfg.sample_rate),
-        buffer_size: cpal::BufferSize::Fixed(cfg.block),
+        buffer_size: cpal::BufferSize::Fixed(cfg.buffer.unwrap_or(cfg.block)),
     };
-    log::info!("overdeck: {} channels at {} Hz, {}-frame blocks on {}", sc.channels, cfg.sample_rate, cfg.block, device.name().unwrap_or_default());
+    let want = cfg.buffer.unwrap_or(cfg.block);
+    log::info!("overdeck: {} channels at {} Hz, {}-frame blocks in {want}-frame buffers on {}", sc.channels, cfg.sample_rate, cfg.block, device.name().unwrap_or_default());
     // A device that won't take the block (ALSA on an R36S handheld refuses
     // a fixed 256) runs at its own buffer size; the callback then renders
     // in pieces of at most `block`, the most the plugins were started for.
     let fixed_ok = match device.supported_output_configs() {
-        Ok(mut cs) => cs.any(|c| c.channels() == sc.channels && matches!(c.buffer_size(), cpal::SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&cfg.block))),
+        Ok(mut cs) => cs.any(|c| c.channels() == sc.channels && matches!(c.buffer_size(), cpal::SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&want))),
         Err(_) => true,
     };
     if !fixed_ok {
-        log::warn!("overdeck: the device won't take {}-frame buffers; using its own size", cfg.block);
+        log::warn!("overdeck: the device won't take {want}-frame buffers; using its own size");
         sc.buffer_size = cpal::BufferSize::Default;
     }
     let stats = Arc::new(stats::Stats::new(cfg.block, cfg.sample_rate));
@@ -509,7 +523,7 @@ fn run(cfg: &Config, secs: Option<f64>) -> Result<()> {
     let stream = match device.build_output_stream(&sc, callback(), on_err(), None) {
         // Some devices list a range and still refuse the size: once more at theirs.
         Err(e) if !matches!(sc.buffer_size, cpal::BufferSize::Default) => {
-            log::warn!("overdeck: {}-frame buffers refused ({e}); using the device's own size", cfg.block);
+            log::warn!("overdeck: {want}-frame buffers refused ({e}); using the device's own size (set `buffer` if it fails)");
             sc.buffer_size = cpal::BufferSize::Default;
             device.build_output_stream(&sc, callback(), on_err(), None)?
         }

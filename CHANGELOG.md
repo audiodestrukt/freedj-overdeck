@@ -4,6 +4,11 @@
 
 ### Added
 - **A controller on another machine** (`[[midi]] udp = ":7000"`): a `[[midi]]` block listens for freedj's `opendeck-hub` instead of a port, so one DJ2Go plays two deck boxes and this mixer at once. `demos/dj2go-hub-mixer.toml` maps the DJ2Go's mixer half (channel volumes, crossfader, master, phones, PFL) by its real numbers. Tested: hub datagrams with the DJ2Go's channel A volume take over the fader and pull it down in a render.
+- **The handheld's crossfader on the sticks**: tilting either stick left or right moves the crossfader; the further you tilt, the faster it moves. Both views draw the crossfader.
+- **Players asked for their audio** (`net_input = "auto"`): Overdeck sends each FOLLOW deck's player a request every 2 s (to its address, or by broadcast until its keep-alive is heard) (UDP 5002, a 6 s lease) to stream to it, and says stop when it quits. The mixer started last takes the stream; when it quits, the stream goes back to one still asking. Needs the player's firmware to answer it (`crates/overdeck/src/stream_req.rs` has the format).
+- **FOLLOW decks over Wi-Fi**: the deck tells Overdeck whether its player is there and playing (the display contract's new followed word), from the status the player sends it; the broadcasts, which Wi-Fi loses for seconds at a time, are only the fallback.
+- **`buffer`**: the sound card's buffer, apart from the block (a TrimUI's dmix needs 6144).
+- **TrimUI** (Brick, Smart Pro): `tools/trimui/`, with its own glibc.
 - **The clock follows the players** (`[clock] follow = "prodj"`, on with `[players]`): the tempo and beat of the player beating, stopped when none plays, so the handheld's header and every tempo-synced plugin go with the players instead of a free-running 120.
 - **Players that come and go** (`[players]`): a FOLLOW deck for each
   player number listed, shown on the screen only while that player is on

@@ -372,7 +372,7 @@ mod tests {
     fn queued(l: f32, r: f32, frames: usize) -> Receiver {
         let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(frames * 2 + 16);
         for _ in 0..frames { tx.push(l).unwrap(); tx.push(r).unwrap(); }
-        Receiver::new(rx, 48_000, 1.0, Arc::new(crate::net_in::Stats::default()))
+        Receiver::new(rx, 48_000, 48_000, 1.0, Arc::new(crate::net_in::Stats::default()))
     }
 
     /// Two network streams: the first on channels 0 and 1, the second on 2 and 3.
