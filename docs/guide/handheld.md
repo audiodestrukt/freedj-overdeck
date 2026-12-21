@@ -117,7 +117,21 @@ prints the report.
 
 ## The pad
 
-| | Deck view | Mixer view |
+Y steps through the views:
+
+| View | What it shows |
+|---|---|
+| MIXER | each channel's strip (fader, EQ, filter, trim) and meter, the master, the crossfader |
+| WAVES | a lane per deck: its live waveform (what it plays, as the host hears it), PLAY / STOP, time, pitch, meter; the crossfader |
+| METERS | the decks left to right, each with its meter and fader, then the master's L / R meters; the crossfader |
+| DECK | the picked deck's own screen (only with `display = true`) |
+
+`OVERDECK_VIEW=mixer`, `waves`, `meters` or `deck` picks the first view. The
+TrimUI launcher starts on WAVES; otherwise it's DECK when the decks have
+screens and MIXER when they don't. A deck draws its screen only while the
+DECK view shows it, so the other views cost the decks nothing.
+
+| | Deck view | Other views |
 |---|---|---|
 | ◄ ► | the deck to show | the channel |
 | L1 / R1 | the control | the control |
@@ -126,7 +140,7 @@ prints the report.
 | A | PLAY / pause | PLAY / pause the channel's deck |
 | B (held) | CUE | CUE |
 | X | the control back to its default | the same |
-| Y | to the mixer view | to the deck view |
+| Y | the next view | the next view |
 | START + SELECT | quit (Overdeck stops) | the same |
 
 A stick moves the crossfader rather than placing it. The further you tilt
@@ -139,8 +153,7 @@ screen.
 The deck view shows the picked deck's own screen across the top. Under it
 are its state, time, the tempo, its channel meter, and the control under
 the cursor. It is the first view when the decks have screens
-(`display = true`). Without `display`, the handheld shows only the mixer
-view.
+(`display = true`).
 
 The pad mapping comes from the OS's SDL controller database
 (`/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt` on EmuELEC),

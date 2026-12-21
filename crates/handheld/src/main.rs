@@ -14,7 +14,10 @@
 //!   A              PLAY / pause the channel's deck
 //!   B (held)       CUE
 //!   X              back to its default
-//!   Y              the deck's own screen / the mixer
+//!   Y              the next view: MIXER, WAVES (each deck's live waveform),
+//!                  METERS (the decks left to right with their meters and
+//!                  the master), and DECK (the deck's own screen) with
+//!                  `--screens`
 //! Only the channels whose deck is there show: a `[players]` deck appears
 //! when its player comes onto Link and goes when it leaves.
 //!   START+SELECT   quit (Overdeck stops)
@@ -23,6 +26,9 @@
 //! With `--screens` (Overdeck's `display = true`), each deck draws its own
 //! screen into shared memory (the display contract, `overdeck-display`) and
 //! Y shows the picked deck's full width, with its strip under it.
+//!
+//! OVERDECK_VIEW=mixer|waves|meters|deck picks the first view (default:
+//! DECK with `--screens`, else MIXER).
 //!
 //! OVERDECK_SHOT=file.bmp saves the screen OVERDECK_SHOT_AT seconds in
 //! (default 3), then quits.
@@ -35,7 +41,7 @@ use sdl2::rect::{Point, Rect};
 use sdl2::render::Canvas;
 use sdl2::video::Window;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -60,6 +66,8 @@ struct DeckView {
     #[serde(default)] playing: bool,
     #[serde(default)] pitch: String,
     #[serde(default)] elapsed: f64,
+    /// Waveform columns since the last message (10 ms each: low, mid, high).
+    #[serde(default)] cols: Vec<[f32; 3]>,
     /// False: a `[players]` deck whose player isn't on Link; hidden.
     #[serde(default = "yes")] present: bool,
 }
@@ -76,6 +84,8 @@ struct State {
     /// Per channel, then the master's L and R: peaks, falling slowly.
     chans: Vec<f32>,
     master: [f32; 2],
+    /// Per deck, its waveform columns, newest last (WAVE_COLS at most).
+    waves: Vec<VecDeque<[f32; 3]>>,
     connected: bool,
     ended: bool,
 }
@@ -103,7 +113,14 @@ fn read(stream: UnixStream, state: Arc<Mutex<State>>) {
             "values" => for (id, v, t) in m.values.unwrap_or_default() {
                 if let Some(p) = s.params.iter_mut().find(|p| p.id == id) { p.value = v; p.text = t; }
             },
-            "decks" => if let Some(d) = m.decks { s.decks = d },
+            "decks" => if let Some(mut d) = m.decks {
+                if s.waves.len() != d.len() { s.waves.resize_with(d.len(), VecDeque::new); }
+                for (w, v) in s.waves.iter_mut().zip(d.iter_mut()) {
+                    w.extend(v.cols.drain(..));
+                    while w.len() > WAVE_COLS { w.pop_front(); }
+                }
+                s.decks = d;
+            },
             "meters" => {
                 let fall = |o: f32, n: f32| n.max(o * 0.85);
                 let c = m.chans.unwrap_or_default();
@@ -117,6 +134,9 @@ fn read(stream: UnixStream, state: Arc<Mutex<State>>) {
     }
     state.lock().unwrap().ended = true;
 }
+
+/// How many waveform columns a deck keeps: one a pixel, 6.4 s across the screen.
+const WAVE_COLS: usize = W as usize;
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
 
@@ -213,7 +233,21 @@ const LABELS: [(&str, &str); 10] = [("Fader", "FDR"), ("High", "HI"), ("Mid", "M
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Sel { Deck(usize), Master }
 
-struct Ui { sel: Sel, row: usize, quit: bool, deck_view: bool }
+/// What the screen shows; Y steps through them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View { Mixer, Waves, Meters, Deck }
+
+impl View {
+    fn parse(s: &str) -> Option<View> {
+        Some(match s { "mixer" => View::Mixer, "waves" => View::Waves, "meters" => View::Meters, "deck" => View::Deck, _ => return None })
+    }
+    /// The view after this one (DECK only when the decks draw their screens).
+    fn next(self, decks: bool) -> View {
+        match self { View::Mixer => View::Waves, View::Waves => View::Meters, View::Meters if decks => View::Deck, _ => View::Mixer }
+    }
+}
+
+struct Ui { sel: Sel, row: usize, quit: bool, view: View }
 
 /// A channel's letter: its deck's place on the mixer (A, B, …).
 fn letter(k: usize) -> char { (b'A' + k as u8) as char }
@@ -354,7 +388,10 @@ fn main() {
     let shot = std::env::var("OVERDECK_SHOT").ok();
     let shot_at = std::env::var("OVERDECK_SHOT_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
     let t0 = Instant::now();
-    let mut ui = Ui { sel: Sel::Deck(0), row: 0, quit: false, deck_view: screens.is_some() };
+    let first = std::env::var("OVERDECK_VIEW").ok().and_then(|v| View::parse(&v))
+        .filter(|v| *v != View::Deck || screens.is_some())
+        .unwrap_or(if screens.is_some() { View::Deck } else { View::Mixer });
+    let mut ui = Ui { sel: Sel::Deck(0), row: 0, quit: false, view: first };
     let (mut held_y, mut next_repeat) = (0i32, Instant::now());
     let (mut start, mut select) = (false, false);
     let (mut last_frame, mut fading) = (Instant::now(), Instant::now() - Duration::from_secs(1));
@@ -429,7 +466,7 @@ fn main() {
                 Some(K::Up) => { held_y = 1; nudge(&mut s, &mut out, &target, Some(0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Down) => { held_y = -1; nudge(&mut s, &mut out, &target, Some(-0.02)); next_repeat = Instant::now() + Duration::from_millis(300); }
                 Some(K::Reset) => nudge(&mut s, &mut out, &target, None),
-                Some(K::View) if screens.is_some() => ui.deck_view = !ui.deck_view,
+                Some(K::View) => ui.view = ui.view.next(screens.is_some()),
                 Some(K::Play) => if let Some(d) = ui.deck() {
                     let playing = s.decks.get(d).is_some_and(|v| v.playing);
                     send(&mut out, serde_json::json!({"deck": {"deck": d, "play": !playing}}));
@@ -463,12 +500,14 @@ fn main() {
 
         // The deck's own screen: the picked deck's (the first on screen's on MASTER).
         let shown = ui.deck().or_else(|| vis.first().copied());
-        if ui.deck_view { if let (Some(d), Some(i)) = (screens.as_mut(), shown) { d.watch(i); } }
-        let drawn = ui.deck_view && shown.is_some_and(|i| screens.as_mut().is_some_and(|d| d.update(i, &mut deck_tex, &tc)));
-        if ui.deck_view {
-            draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None }, moving);
-        } else {
-            draw(&mut c, &s, &ui, &vis, moving);
+        let deck_view = ui.view == View::Deck;
+        if deck_view { if let (Some(d), Some(i)) = (screens.as_mut(), shown) { d.watch(i); } }
+        let drawn = deck_view && shown.is_some_and(|i| screens.as_mut().is_some_and(|d| d.update(i, &mut deck_tex, &tc)));
+        match ui.view {
+            View::Deck => draw_deck_view(&mut c, &s, &ui, shown, if drawn { deck_tex.as_ref().map(|(_, t)| t) } else { None }, moving),
+            View::Waves => draw_waves(&mut c, &s, &ui, &vis, moving),
+            View::Meters => draw_meters(&mut c, &s, &ui, &vis, moving),
+            View::Mixer => draw(&mut c, &s, &ui, &vis, moving),
         }
         drop(s);
         c.present();
@@ -492,11 +531,8 @@ fn xfade_share(s: &State) -> Option<f64> {
     s.params.iter().find(|p| p.name == "Crossfader").map(|p| (p.value - p.min) / (p.max - p.min).max(1e-9))
 }
 
-fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool) {
-    c.set_draw_color(BG);
-    c.clear();
-
-    // Header: name, tempo, the beat in the bar, Link.
+/// The header: name, tempo, the beat in the bar, Link.
+fn header(c: &mut Canvas<Window>, s: &State) {
     fill(c, PANEL, Rect::new(0, 0, W, 40));
     text(c, 12, 12, 2, AMBER, "OVERDECK", 8);
     if let Some(k) = &s.clock {
@@ -510,6 +546,12 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool)
         if let Some(p) = k.peers { text(c, 480, 12, 2, CYAN, &format!("LINK {p}"), 7); }
     }
     if !s.connected { text(c, 470, 12, 2, RED, "NO HOST", 7); }
+}
+
+fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool) {
+    c.set_draw_color(BG);
+    c.clear();
+    header(c, s);
 
     // Deck cards: the decks there are.
     if vis.is_empty() {
@@ -533,7 +575,7 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool)
         let title = if d.title.is_empty() { d.plugin.as_str() } else { d.title.as_str() };
         text(c, x + 6, 76, 1, TEXT, title, chars);
         text(c, x + 6, 92, 2, if d.playing { GREEN } else { DIM }, if d.playing { "PLAY" } else { "STOP" }, 4);
-        if !d.pitch.is_empty() { text(c, x + 80, 96, 1, DIM, &format!("{}%", d.pitch), chars.saturating_sub(10)); }
+        if !d.pitch.is_empty() { text(c, x + 80, 96, 1, DIM, &d.pitch.clone(), chars.saturating_sub(10)); }
         let t = d.elapsed.max(0.0) as u64;
         text(c, x + 6, 116, 1, DIM, &format!("{}:{:02}", t / 60, t % 60), 6);
         for (k, (name, val)) in d.params.iter().take(4).enumerate() {
@@ -586,7 +628,7 @@ fn draw(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool)
     let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 444, 2, AMBER, &format!("{target}: {val}"), 38);
-    text(c, 8, 466, 1, DIM, "<> CHAN  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  X RESET  START+SEL QUIT", 79);
+    text(c, 8, 466, 1, DIM, "<> CHAN  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  Y VIEW  ST+SEL QUIT", 79);
 }
 
 /// The deck's own screen across the top (as it draws it, aspect kept), its
@@ -599,7 +641,7 @@ fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize
         fill(c, PANEL, area);
         text(c, 24, 170, 2, DIM, "NO PLAYERS ON THE NETWORK", 30);
         text(c, 24, 200, 1, DIM, "PLUG ONE IN: ITS DECK COMES UP HERE", 60);
-        text(c, 8, 466, 1, DIM, "Y MIXER  START+SELECT QUIT", 79);
+        text(c, 8, 466, 1, DIM, "Y VIEW  START+SELECT QUIT", 79);
         return;
     };
     let letter = letter(deck);
@@ -628,7 +670,129 @@ fn draw_deck_view(c: &mut Canvas<Window>, s: &State, ui: &Ui, deck: Option<usize
     let target = ui.target();
     let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
     text(c, 8, 436, 2, AMBER, &format!("{target}: {val}"), 36);
-    text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  Y MIXER  START+SEL QUIT", 79);
+    text(c, 8, 466, 1, DIM, "<> DECK  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  Y VIEW  ST+SEL QUIT", 79);
+}
+
+/// The control under the cursor and the keys, at the bottom.
+fn footer(c: &mut Canvas<Window>, s: &State, ui: &Ui) {
+    let target = ui.target();
+    let val = s.params.iter().find(|p| p.name == target).map(|p| p.text.clone()).unwrap_or_default();
+    text(c, 8, 444, 2, AMBER, &format!("{target}: {val}"), 38);
+    text(c, 8, 466, 1, DIM, "<> CHAN  L1/R1 CTRL  ^v MOVE  STICK<> FADE  A PLAY  B CUE  Y VIEW  ST+SEL QUIT", 79);
+}
+
+fn no_players(c: &mut Canvas<Window>, r: Rect) {
+    fill(c, PANEL, r);
+    frame(c, LINE, r);
+    text(c, r.x() + 16, r.y() + r.height() as i32 / 2 - 16, 2, DIM, "NO PLAYERS ON THE NETWORK", 30);
+    text(c, r.x() + 16, r.y() + r.height() as i32 / 2 + 10, 1, DIM, "PLUG ONE IN: IT COMES UP HERE", 60);
+}
+
+/// Waveform colours and gains: the all-in-one screen's PERFORM lanes.
+const LOW: Color = Color::RGB(47, 107, 255);
+const MID: Color = Color::RGB(255, 159, 28);
+const HIGH: Color = Color::RGB(244, 244, 244);
+
+/// A deck's live waveform in `r`, newest at the right edge, a column a pixel.
+fn waveform(c: &mut Canvas<Window>, r: Rect, wave: Option<&VecDeque<[f32; 3]>>) {
+    fill(c, Color::RGB(15, 19, 24), r);
+    let Some(w) = wave else { return };
+    let mid = r.y() + r.height() as i32 / 2;
+    let half = (r.height() as f32 / 2.0 - 2.0).max(1.0);
+    let mut bands: [Vec<Rect>; 3] = Default::default();
+    for (k, col) in w.iter().rev().take(r.width() as usize).enumerate() {
+        let x = r.right() - 1 - k as i32;
+        for (b, (v, gain)) in [(col[0], 3.2f32), (col[1], 5.0), (col[2], 12.0)].into_iter().enumerate() {
+            let h = ((v * gain).min(1.0) * half) as i32;
+            if h > 0 { bands[b].push(Rect::new(x, mid - h, 1, (2 * h) as u32)); }
+        }
+    }
+    for (rects, col) in bands.iter().zip([LOW, MID, HIGH]) {
+        c.set_draw_color(col);
+        let _ = c.fill_rects(rects);
+    }
+}
+
+/// WAVES: a lane per deck there, its live waveform (what it's playing,
+/// as the host hears it) with its letter, state and meter; the crossfader.
+fn draw_waves(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool) {
+    c.set_draw_color(BG);
+    c.clear();
+    header(c, s);
+    let (top, bottom) = (46, 412);
+    if vis.is_empty() { no_players(c, Rect::new(8, top, W - 16, (bottom - top) as u32)); }
+    let n = vis.len().max(1) as i32;
+    let lh = (bottom - top - 6 * (n - 1)) / n;
+    for (slot, &i) in vis.iter().enumerate() {
+        let d = s.decks.get(i).cloned().unwrap_or_default();
+        let y = top + slot as i32 * (lh + 6);
+        let lane = Rect::new(8, y, W - 16, lh as u32);
+        fill(c, PANEL, lane);
+        // The chip: letter, PLAY / STOP, time, pitch.
+        text(c, 16, y + 8, 3, AMBER, &letter(i).to_string(), 1);
+        text(c, 48, y + 12, 2, if d.playing { GREEN } else { DIM }, if d.playing { "PLAY" } else { "STOP" }, 4);
+        let t = d.elapsed.max(0.0) as u64;
+        text(c, 16, y + 40, 2, TEXT, &format!("{}:{:02}", t / 60, t % 60), 6);
+        if !d.pitch.is_empty() { text(c, 16, y + 62, 1, DIM, &d.pitch.clone(), 12); }
+        // The title over the waveform; the meter at the right.
+        let wx = 128;
+        let title = if d.title.is_empty() { d.plugin.as_str() } else { d.title.as_str() };
+        text(c, wx, y + 6, 1, TEXT, title, ((W as i32 - wx - 40) / 8) as usize);
+        waveform(c, Rect::new(wx, y + 18, (W as i32 - wx - 36) as u32, (lh - 24).max(8) as u32), s.waves.get(i));
+        meter(c, Rect::new(W as i32 - 26, y + 6, 12, (lh - 12).max(8) as u32), s.chans.get(i).copied().unwrap_or(0.0));
+        frame(c, if ui.sel == Sel::Deck(i) { AMBER } else { LINE }, lane);
+    }
+    if let Some(share) = xfade_share(s) { xfader(c, Rect::new(8, 418, W - 16, 18), share, moving); }
+    footer(c, s, ui);
+}
+
+/// METERS: the decks there, left to right, each with its meter and fader,
+/// then the master's L / R; the crossfader.
+fn draw_meters(c: &mut Canvas<Window>, s: &State, ui: &Ui, vis: &[usize], moving: bool) {
+    c.set_draw_color(BG);
+    c.clear();
+    header(c, s);
+    let (top, bottom) = (46, 412);
+    let cols: Vec<Sel> = vis.iter().map(|&k| Sel::Deck(k)).chain([Sel::Master]).collect();
+    let n = cols.len() as i32;
+    let cw = (W as i32 - 8 - 8 * n) / n;
+    let fader = |name: String| s.params.iter().find(|p| p.name == name).map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-9), p.text.clone()));
+    for (slot, &which) in cols.iter().enumerate() {
+        let x = 8 + slot as i32 * (cw + 8);
+        let r = Rect::new(x, top, cw as u32, (bottom - top) as u32);
+        fill(c, PANEL, r);
+        let chars = ((cw - 12) / 8).max(1) as usize;
+        let mh = bottom - top - 112;
+        let my = top + 96;
+        let cx = x + cw / 2;
+        match which {
+            Sel::Deck(k) => {
+                let d = s.decks.get(k).cloned().unwrap_or_default();
+                text(c, x + 8, top + 8, 3, AMBER, &letter(k).to_string(), 1);
+                text(c, x + 40, top + 14, 2, if d.playing { GREEN } else { DIM }, if d.playing { "PLAY" } else { "STOP" }, 4);
+                let title = if d.title.is_empty() { d.plugin.as_str() } else { d.title.as_str() };
+                text(c, x + 8, top + 42, 1, TEXT, title, chars);
+                let t = d.elapsed.max(0.0) as u64;
+                text(c, x + 8, top + 58, 1, DIM, &format!("{}:{:02}  {}", t / 60, t % 60, if d.pitch.is_empty() { String::new() } else { d.pitch.clone() }), chars);
+                meter(c, Rect::new(cx - 18, my, 24, mh as u32), s.chans.get(k).copied().unwrap_or(0.0));
+                if let Some((share, txt)) = fader(format!("{} Fader", letter(k))) {
+                    vbar(c, Rect::new(cx + 12, my, 8, mh as u32), share, TEXT, false);
+                    text(c, x + 8, top + 76, 1, DIM, &format!("FDR {txt}"), chars);
+                }
+            }
+            Sel::Master => {
+                text(c, x + 8, top + 8, 2, AMBER, "MASTER", chars);
+                meter(c, Rect::new(cx - 26, my, 20, mh as u32), s.master[0]);
+                meter(c, Rect::new(cx + 2, my, 20, mh as u32), s.master[1]);
+                text(c, cx - 20, my - 12, 1, DIM, "L", 1);
+                text(c, cx + 8, my - 12, 1, DIM, "R", 1);
+                if let Some((_, txt)) = fader("Master".into()) { text(c, x + 8, top + 42, 1, DIM, &format!("MST {txt}"), chars); }
+            }
+        }
+        frame(c, if ui.sel == which { AMBER } else { LINE }, r);
+    }
+    if let Some(share) = xfade_share(s) { xfader(c, Rect::new(8, 418, W - 16, 18), share, moving); }
+    footer(c, s, ui);
 }
 
 #[cfg(test)]
@@ -654,6 +818,17 @@ mod tests {
     }
 
     #[test]
+    fn y_walks_the_views_and_deck_only_with_the_decks_screens() {
+        assert_eq!(View::Mixer.next(false), View::Waves);
+        assert_eq!(View::Waves.next(false), View::Meters);
+        assert_eq!(View::Meters.next(false), View::Mixer, "no deck screens: no DECK view");
+        assert_eq!(View::Meters.next(true), View::Deck);
+        assert_eq!(View::Deck.next(true), View::Mixer);
+        assert_eq!(View::parse("waves"), Some(View::Waves));
+        assert_eq!(View::parse("nope"), None);
+    }
+
+    #[test]
     fn only_the_channels_whose_deck_is_there_show() {
         assert_eq!(Ui::visible(&state(&[true, true])), [0, 1]);
         assert_eq!(Ui::visible(&state(&[false, true])), [1], "player 1 not on the network: only B");
@@ -662,7 +837,7 @@ mod tests {
 
     #[test]
     fn the_cursor_walks_the_channels_there_and_leaves_one_that_goes() {
-        let mut ui = Ui { sel: Sel::Deck(0), row: 2, quit: false, deck_view: true };
+        let mut ui = Ui { sel: Sel::Deck(0), row: 2, quit: false, view: View::Deck };
         let vis = Ui::visible(&state(&[false, true]));
         ui.settle(&vis);
         assert_eq!((ui.sel, ui.row), (Sel::Deck(1), 0), "A went: the cursor goes to B");

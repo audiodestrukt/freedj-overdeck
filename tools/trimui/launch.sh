@@ -58,6 +58,7 @@ export OVERDECK_FULLSCREEN=1              # 640×480 drawn, scaled to the screen
 export OPENDECK_RENDERER=sdl OPENDECK_MLOCK=0 OPENDECK_STRETCH=wsola
 export OPENDECK_BARE_SCREEN=1             # the decks' screen only: the players and the pad are the controls
 export RUST_LOG="${RUST_LOG:-info}"
+export OVERDECK_VIEW="${OVERDECK_VIEW:-waves}"   # first view: the players' live waveforms (Y: meters, mixer, decks)
 [ -f settings.env ] && sh -n settings.env 2>/dev/null && { set -a; . ./settings.env; set +a; }
 
 # Wi-Fi power save off while it runs (with it on, Link beats and the
