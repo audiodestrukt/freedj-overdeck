@@ -177,6 +177,9 @@ pub enum Out {
 }
 
 /// One mapping, bound: what it listens for, what it does, and its takeover state.
+/// How long a value this binding sent can still be what the plugin reports.
+const RECENT: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub map: MidiMap,
@@ -186,9 +189,14 @@ pub struct Binding {
     /// The value it last sent, and the knob's last position (CLAP units).
     sent: Option<f64>,
     knob: Option<f64>,
-    /// What it sent lately: the plugin reports a value a block or so after
-    /// it gets it, so "moved by someone else" means far from all of these.
-    recent: std::collections::VecDeque<f64>,
+    /// What it sent in the last [`RECENT`]: the plugin reports a value a
+    /// block or so after it gets it (on a TrimUI, 43 ms blocks: longer
+    /// still), so "moved by someone else" means far from all of these.
+    /// Kept by time, not count: a fast sweep (an S2 sends a CC every couple
+    /// of milliseconds) once pushed every value the plugin could still be
+    /// showing out of a 32-long list, took its own lag for another hand and
+    /// let go, and the crossfader hardly moved.
+    recent: std::collections::VecDeque<(std::time::Instant, f64)>,
 }
 
 impl Binding {
@@ -224,7 +232,9 @@ impl Binding {
                 if absolute {
                     // Someone else moved it since we did: take over again.
                     if let Some(c) = current {
-                        if self.grabbed && !self.recent.is_empty() && self.recent.iter().all(|s| (c - s).abs() > span * 0.02) { self.grabbed = false; }
+                        let now = std::time::Instant::now();
+                        while self.recent.front().is_some_and(|(t, _)| now.duration_since(*t) > RECENT) { self.recent.pop_front(); }
+                        if self.grabbed && !self.recent.is_empty() && self.recent.iter().all(|(_, s)| (c - s).abs() > span * 0.02) { self.grabbed = false; }
                     }
                     if !self.grabbed {
                         let near = current.is_none_or(|c| (to - c).abs() <= span * 0.03);
@@ -236,8 +246,8 @@ impl Binding {
                     self.knob = Some(to);
                 }
                 self.sent = Some(to);
-                self.recent.push_back(to);
-                if self.recent.len() > 32 { self.recent.pop_front(); }
+                self.recent.push_back((std::time::Instant::now(), to));
+                if self.recent.len() > 4096 { self.recent.pop_front(); }
                 out.push(Out::Param { ring: p.ring, id: p.id, value: to });
             }
             Act::Deck(d, c) => {
@@ -308,6 +318,24 @@ pub fn osc_name(name: &str) -> String { name.replace(' ', "_") }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fast sweep against a plugin that reports its value late (a TrimUI's
+    /// 43 ms blocks): the binding keeps the fader the whole way, rather than
+    /// taking its own lag for someone else's hand after 32 messages.
+    #[test]
+    fn a_fast_sweep_keeps_hold_while_the_plugin_lags() {
+        let p = ParamRef { ring: 0, id: 1, min: 0.0, max: 1.0 };
+        let mut b = Binding::new(MidiMap { channel: Some(3), cc: Some(1), note: None, pitchbend: false, target: Some("mixer".into()), param: Some("Crossfader".into()),
+            deck: None, control: None, relative: false, range: None, scale: None }, Act::Param(p));
+        let stale = 0.5;   // what the plugin still reports: none of the sweep yet
+        let mut last = None;
+        for v in 64u8..=127 {
+            let mut out = Vec::new();
+            b.apply(&Midi::Cc { ch: 3, cc: 1, value: v }, Some(stale), &mut out);
+            if let Some(Out::Param { value, .. }) = out.first() { last = Some(*value); }
+        }
+        assert_eq!(last, Some(1.0), "the sweep reached the end");
+    }
 
     /// A one-step-a-click encoder with `scale = 4` crosses a ±12 dB trim in
     /// 32 clicks (0.75 dB each), each way, and stops at the ends.
